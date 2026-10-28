@@ -1,0 +1,7 @@
+* text=auto
+
+# Preserve CAD exchange files byte-for-byte; geometry is reviewed in CAD/CAM.
+*.step -text -diff
+*.stp -text -diff
+
+*.command text eol=lf

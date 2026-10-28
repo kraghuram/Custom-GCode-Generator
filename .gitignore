@@ -1,0 +1,21 @@
+# Local Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# Generated G-code, previews, screenshots, and verification reports
+/output/
+/build/
+/dist/
+*.zip
+
+# Machine-local settings and credentials
+.env
+.env.*
+!.env.example
+
+# macOS metadata
+.DS_Store

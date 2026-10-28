@@ -1,0 +1,6 @@
+{
+  "material": "aluminum",
+  "aluminum_passes": 4,
+  "extra_depth_enabled": true,
+  "breakthrough": 0.2
+}

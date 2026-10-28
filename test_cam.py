@@ -1,0 +1,244 @@
+"""Geometry and output regression checks; run with python -m unittest -v."""
+import json
+import math
+from pathlib import Path
+import re
+import tempfile
+import unittest
+
+import cadquery as cq
+from cam import DEFAULTS, build_plan, config, generate, signed_area, export, cutting_depth
+
+ROOT = Path(__file__).resolve().parent
+SAMPLE = ROOT/'examples'/'TopPlate.step'
+
+
+def validate_program(program, stock, depth, tool_radius):
+    """Independent modal-motion check, including arc radii and XY rapid height."""
+    position = {}
+    feed = None
+    mode = None
+    min_z = 0
+    arcs = 0
+    arc_diameters = []
+    for raw in program.splitlines():
+        line = re.sub(r'\([^)]*\)', '', raw)
+        words = [(a,float(b)) for a,b in re.findall(r'([A-Z])([-+]?\d*\.?\d+)',line)]
+        w = dict(words)
+        if not w:
+            continue
+        for a,b in words:
+            if a == 'G' and b in (0,1,2,3):
+                mode = int(b)
+        if 'G53' in line:
+            position.pop('Z', None)
+            continue
+        previous = position.copy()
+        position.update({a:b for a,b in words if a in 'XYZ'})
+        if 'F' in w:
+            feed = w['F']
+        if any(a in w for a in 'XYZ'):
+            if mode == 0 and ('X' in w or 'Y' in w):
+                assert previous.get('Z', -999) >= 15 - 1e-6, raw
+            if 'X' in position and 'Y' in position:
+                assert tool_radius <= position['X'] <= stock['x']-tool_radius, raw
+                assert tool_radius <= position['Y'] <= stock['y']-tool_radius, raw
+            if 'Z' in position:
+                min_z = min(min_z, position['Z'])
+                assert position['Z'] >= -depth - 1e-5, raw
+            if mode in (1,2,3):
+                assert feed and feed <= 1524, raw
+            if mode in (2,3) and any(a in w for a in 'XYZ'):
+                cx = previous['X'] + w.get('I',0)
+                cy = previous['Y'] + w.get('J',0)
+                r1 = math.hypot(previous['X']-cx, previous['Y']-cy)
+                r2 = math.hypot(position['X']-cx, position['Y']-cy)
+                assert abs(r1-r2) < 0.00002, raw
+                assert r1 > 0.01, raw
+                arc_diameters.append(2*(r1+tool_radius))
+                arcs += 1
+    assert abs(min_z + depth) < 1e-5
+    assert program.rstrip().endswith('M30\n%')
+    assert 'F22000' not in program
+    return dict(arcs=arcs, minimum_z=min_z, rapid_xy_clearance_checked=True,
+                swept_circle_diameters=sorted(set(round(d,3) for d in arc_diameters)),
+                arc_radii_checked=True, tool_center_bounds_checked=True)
+
+
+class CAMTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.plan = build_plan(SAMPLE)
+
+    def test_topplate_geometry_and_overrides(self):
+        p = self.plan
+        self.assertEqual((len(p['bores']),len(p['inner']),len(p['outer'])),(44,3,1))
+        self.assertAlmostEqual(p['stock']['x'],265.4,places=4)
+        self.assertAlmostEqual(p['stock']['y'],316.45,places=4)
+        self.assertTrue(p['stock']['rotated'])
+        self.assertEqual(sum(abs(f['target']-14.34)<1e-5 for f in p['inner']),2)
+        for f in p['bores']:
+            self.assertAlmostEqual(f['target'],4.24)
+            self.assertAlmostEqual(f['radius'],.12)
+        self.assertTrue(any(abs(f['target']-78.74)<1e-5 for f in p['inner']))
+        self.assertLess(signed_area(p['outer'][0]['points']),0)
+        outer = p['outer'][0]['points']
+        self.assertAlmostEqual(min(x for x,y in outer),10.7,places=4)
+        self.assertAlmostEqual(max(x for x,y in outer),254.7,places=4)
+        self.assertAlmostEqual(min(y for x,y in outer),10.7,places=4)
+        self.assertAlmostEqual(max(y for x,y in outer),305.75,places=4)
+        perimeter = sum(math.dist(a,b) for a,b in zip(outer,outer[1:]))
+        self.assertAlmostEqual(perimeter, 2*(240+291.05)+2*math.pi*2, delta=.2)
+
+    def test_program_motion_and_tool_separation(self):
+        plan = build_plan(SAMPLE, {'material':'aluminum'})
+        files = generate(plan)
+        four = next(v for k,v in files.items() if '_4mm_' in k)
+        five = next(v for k,v in files.items() if '_5mm_' in k)
+        self.assertIn('T1 M6\nG43 H1',four)
+        self.assertIn('T2 M6\nG43 H2',five)
+        self.assertEqual(four.count('\nM0\n'),1)
+        self.assertNotIn('\nM0\n',five)
+        self.assertIn('M5\nG53 G0 Z0\n(INSTALL',four)
+        results = {k:validate_program(v,self.plan['stock'],3.375,2 if '_4mm_' in k else 2.5)
+                   for k,v in files.items()}
+        four_result = next(v for k,v in results.items() if '_4mm_' in k)
+        self.assertEqual(four_result['arcs'],2232)
+        self.assertEqual(four_result['swept_circle_diameters'],[4.24,14.34])
+        five_result = next(v for k,v in results.items() if '_5mm_' in k)
+        self.assertEqual(five_result['swept_circle_diameters'],[78.74])
+        destination = ROOT/'output'/'aluminum'
+        destination.mkdir(parents=True,exist_ok=True)
+        (destination/'validation.json').write_text(json.dumps(results,indent=2)+'\n')
+
+    def model_plan(self, shape, settings=None):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'test.step'
+            cq.exporters.export(shape,str(path))
+            return build_plan(path,settings)
+
+    def test_arbitrary_inner_contour_and_two_parts(self):
+        a = cq.Workplane('XY').rect(35,60).extrude(3.175)
+        a = a.faces('>Z').workplane().rect(12,20).cutThruAll().val()
+        b = cq.Workplane('XY').center(60,0).rect(35,60).extrude(3.175).val()
+        plan = self.model_plan(cq.Compound.makeCompound([a,b]))
+        self.assertEqual(len(plan['outer']),2)
+        self.assertEqual(len(plan['inner']),1)
+        self.assertEqual(plan['inner'][0]['kind'],'inner_contour')
+        self.assertGreater(signed_area(plan['inner'][0]['points']),0)
+        self.assertEqual(len(generate(plan)),1)
+
+    def test_nominal_clearances_and_size_thresholds(self):
+        diameters = [4,5,5.01,14,17.99,18,18.01]
+        part = cq.Workplane('XY').rect(120,180).extrude(3.175).val()
+        for i,d in enumerate(diameters):
+            part = part.cut(cq.Solid.makeCylinder(d/2,5,cq.Vector((i%3-1)*40,(i//3-1)*50,-1)))
+        for material in ('wood','aluminum'):
+            p = self.model_plan(part, {'material':material})
+            features = {round(f['nominal'],2):f for f in p['features']}
+            self.assertAlmostEqual(features[4]['target'],4.24)
+            self.assertAlmostEqual(features[14]['target'],14.34)
+            self.assertEqual({round(f['nominal'],2) for f in p['bores']},{4,5})
+            for d,f in features.items():
+                self.assertEqual(f['tool'],5 if material=='aluminum' and d>=18 else 4)
+                self.assertAlmostEqual(2*f['radius']+f['tool'],f['target'])
+            self.assertEqual(p['outer'][0]['tool'],5 if material=='aluminum' else 4)
+
+    def test_noncircular_contour_size_uses_smaller_xy_dimension(self):
+        part = cq.Workplane('XY').rect(100,150).extrude(3.175)
+        part = part.faces('>Z').workplane().center(0,-35).rect(10,50).cutThruAll()
+        part = part.faces('>Z').workplane(centerOption='CenterOfBoundBox').center(0,35).rect(20,20).cutThruAll()
+        plan = self.model_plan(part.val(), {'material':'aluminum'})
+        self.assertEqual(sorted((round(f['size']),f['tool']) for f in plan['inner']),[(10,4),(20,5)])
+
+    def test_extra_depth_and_aluminum_passes_in_emitted_motion(self):
+        for extra in (False,True):
+            plan = build_plan(SAMPLE, {'material':'aluminum', 'aluminum_passes':3,
+                                       'extra_depth_enabled':extra,'breakthrough':.25})
+            depth = 3.425 if extra else 3.175
+            self.assertAlmostEqual(cutting_depth(plan['settings']),depth)
+            files = generate(plan)
+            for name,program in files.items():
+                validate_program(program,plan['stock'],depth,2 if '_4mm_' in name else 2.5)
+                labels = [float(v) for v in re.findall(r'\(CONTOUR DEPTH ([\d.]+) MM\)',program)]
+                self.assertTrue(labels)
+                self.assertEqual(sorted(set(round(v,4) for v in labels)),
+                                 sorted(set(round(depth*i/3,4) for i in (1,2,3))))
+
+    def test_wood_uses_only_four_mm_and_export_removes_stale_five_mm(self):
+        files = generate(self.plan)
+        self.assertEqual(len(files),1)
+        self.assertIn('PART 1 OUTER',next(iter(files.values())))
+        self.assertTrue(all(f['tool']==4 for f in self.plan['features']+self.plan['outer']))
+        with tempfile.TemporaryDirectory() as folder:
+            stale = Path(folder)/'TopPlate_5mm_REVIEW.ngc'
+            stale.write_text('obsolete program')
+            other = Path(folder)/'other-job.ngc'
+            other.write_text('keep')
+            export(SAMPLE,folder)
+            self.assertFalse(stale.exists())
+            self.assertEqual(other.read_text(),'keep')
+
+    def test_wood_contours_make_exactly_one_lap_at_final_depth(self):
+        for extra in (False, True):
+            plan = build_plan(SAMPLE, {'extra_depth_enabled':extra})
+            depth = cutting_depth(plan['settings'])
+            program = next(iter(generate(plan).values()))
+            contours = program.split('\nM0\n',1)[1]
+            z, mode, xy_cuts = None, None, 0
+            for raw in contours.splitlines():
+                line = re.sub(r'\([^)]*\)','',raw)
+                words = [(a,float(b)) for a,b in re.findall(r'([A-Z])([-+]?\d*\.?\d+)',line)]
+                w = dict(words)
+                for a,b in words:
+                    if a=='G' and b in (0,1,2,3):
+                        mode = b
+                if 'Z' in w:
+                    z = w['Z']
+                if mode in (1,2,3) and any(a in w for a in ('X','Y')):
+                    self.assertAlmostEqual(z,-depth,places=5,msg=raw)
+                    xy_cuts += 1
+            expected = sum(2 if f['kind']=='inner_circle' else len(f['points'])-1
+                           for f in plan['inner']+plan['outer'])
+            self.assertEqual(xy_cuts,expected)
+            self.assertEqual(contours.count('SINGLE FULL-DEPTH CONTOUR'),4)
+            self.assertNotIn('CONTOUR DEPTH ',contours)
+
+    def test_non_prismatic_and_wrong_thickness_rejected(self):
+        with self.assertRaisesRegex(ValueError,'3.175'):
+            self.model_plan(cq.Workplane('XY').rect(30,60).extrude(6).val())
+        pocket = cq.Workplane('XY').rect(30,60).extrude(3.175)
+        pocket = pocket.faces('>Z').workplane().circle(5).cutBlind(-1).val()
+        with self.assertRaisesRegex(ValueError,'constant-section'):
+            self.model_plan(pocket)
+
+    def test_unmachinable_hole_rejected(self):
+        part = cq.Workplane('XY').rect(30,60).extrude(3.175)
+        part = part.faces('>Z').workplane().circle(1.5).cutThruAll().val()
+        with self.assertRaisesRegex(ValueError,'4.02'):
+            self.model_plan(part)
+
+    def test_close_parts_rejected(self):
+        a = cq.Workplane('XY').rect(20,40).extrude(3.175).val()
+        b = a.translate((23,0,0))
+        with self.assertRaisesRegex(ValueError,'separation'):
+            self.model_plan(cq.Compound.makeCompound([a,b]))
+
+    def test_diameter_overrides_cannot_merge_openings_or_cross_edges(self):
+        part = cq.Workplane('XY').rect(30,60).extrude(3.175)
+        paired = part.faces('>Z').workplane().pushPoints([(-2.075,0),(2.075,0)]).circle(2.05).cutThruAll().val()
+        with self.assertRaisesRegex(ValueError,'touch or overlap'):
+            self.model_plan(paired)
+        near_edge = part.faces('>Z').workplane().center(12.9,0).circle(2.05).cutThruAll().val()
+        with self.assertRaisesRegex(ValueError,'outer boundary'):
+            self.model_plan(near_edge)
+
+    def test_invalid_settings_rejected(self):
+        for values in ({'feed4':0},{'feed4':float('nan')},{'breakthrough':-1},
+                       {'clearance':.5},{'tool5':1},{'rpm4':22.5}, {'material':'steel'}, {'extra_depth_enabled':'false'}, {'aluminum_passes':3.5}, {'aluminum_passes':51}):
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                config(values)
+
+
+if __name__ == '__main__':
+    unittest.main()
