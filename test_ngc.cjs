@@ -8,7 +8,7 @@ test('generated 4 mm program has intended arcs, depths, pause and source lines',
  const p=parse(fs.readFileSync(path.join(__dirname,'output/TopPlate_4mm_REVIEW.ngc'),'utf8'));
  assert.equal(p.summary.arcs,2206);assert.equal(p.summary.helicalArcs,2112);assert.equal(p.summary.pauses,1);near(p.summary.minZ,-3.375);
  const diameters=[...new Set(p.records.filter(r=>r.arc).map(r=>Number((r.arc.radius*2+4).toFixed(3))))].sort((a,b)=>a-b);
- assert.deepEqual(diameters,[4.24,14.34,78.74]);
+ assert.deepEqual(diameters,[4.24,14.3,78.74]);
  for(const r of p.records.filter(r=>r.arc))assert.ok(p.lines[r.line-1].startsWith('G3'));
  assert.equal(p.records.filter(r=>r.kind==='machine').length,3);
 });

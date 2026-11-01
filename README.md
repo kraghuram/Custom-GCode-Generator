@@ -18,11 +18,11 @@ Open <http://127.0.0.1:8765>. Choose a STEP file, select material and machining 
 | Nominal CAD feature | Default target / operation |
 |---|---|
 | Ø4 mm screw hole | Ø4.24 mm, bore with 4 mm cutter |
-| Ø14 mm bearing hole | Ø14.34 mm, 2D contour with 4 mm cutter |
+| Ø14 mm bearing hole | Ø14.3 mm, 2D contour with 4 mm cutter |
 | Other round holes up to and including Ø5 mm | Bore with 4 mm cutter; retain CAD diameter |
 | All other openings and outside boundaries | 2D contour |
 
-Clearance targets are editable diameters, not radial allowances: defaults add 0.24 mm to Ø4 and 0.34 mm to Ø14. Legacy nominal Ø4.1 and Ø14.3 inputs retain the previous 4.24 and 14.34 targets; clearance is not added twice. Only these recognized circular hole families are adjusted. Other features retain their CAD dimensions. A hole that is too small for the selected cutter is rejected explicitly.
+Clearance targets are editable diameters, not radial allowances: defaults add 0.24 mm to Ø4 and 0.3 mm to Ø14. Legacy nominal Ø4.1 and Ø14.3 inputs use the same 4.24 and 14.3 targets; clearance is not added twice. Only these recognized circular hole families are adjusted. Other features retain their CAD dimensions. A hole that is too small for the selected cutter is rejected explicitly.
 
 ## Material and tool rules
 
@@ -42,21 +42,23 @@ Stock thickness is fixed at 3.175 mm. **Add extra cutting depth into the spoilbo
 
 Wood contours enter vertically at the configured entry feed, then cut the entire boundary **once at the final, constant depth**. They do not ramp around the contour or add a second finishing lap. The optional spoilboard allowance is included in that depth. Aluminum contour passes default to **4**, editable from 1 to 50 (for example, choose 3); each aluminum depth pass uses a ramp around the boundary followed by a finishing lap. Circular bores retain the separately configured helix pitch, independent of contour pass count.
 
-The existing numerical feeds/RPM remain editable **trial values**, not validated aluminum machining recommendations. Selecting aluminum changes cutters and depth passes; it does not establish suitable feeds and spindle speed for a particular alloy or machine.
+Bore feed and contour feeds are independently editable in mm/min. Selecting aluminum defaults the 4 mm contour feed to **300 mm/min** and the 5 mm contour feed to **600 mm/min**. The bore feed remains 1,524 mm/min by default. The page retains separate feed edits for wood and aluminum until reloaded. Feeds and RPM remain trial settings for review with the actual material and machine; helix/ramp feeds are also limited by the vertical entry feed.
 
 | Setting | Initial value |
 |---|---:|
-| 4 mm spindle / cutting feed | 22,000 RPM / 1,524 mm/min |
-| 5 mm spindle / cutting feed | 22,000 RPM / 1,000 mm/min |
+| 4 mm / 5 mm spindle | 22,000 RPM each |
+| 4 mm bore feed (both materials) | 1,524 mm/min |
+| 4 mm contour feed: wood / aluminum | 1,524 / 300 mm/min |
+| 5 mm contour feed: wood (unused) / aluminum | 1,000 / 600 mm/min |
 | Vertical entry feed | 300 mm/min |
 | Small-bore helix pitch | 0.143 mm/revolution |
 | Clearance above stock / approach height | 15 mm / 1 mm |
 
-The 4 mm spindle speed for screw holes was user-confirmed. The 4 mm feed came from the Fusion sample. Other feeds and entries remain trial settings. The sample's F22000 vertical entry is not reused.
+The 4 mm spindle speed for screw holes was user-confirmed. The bore feed and wood 4 mm contour feed came from the Fusion sample. Aluminum contour defaults are the requested 300/600 mm/min. Other feeds and entries remain trial settings. The sample's F22000 vertical entry is not reused.
 
 ## Stock, zero and workholding
 
-Rotate the entire layout by 90° if X bounds exceed Y, preserving all part placements. Add 25.4 mm to both overall dimensions, centered (12.7 mm per side). G54 zero is the stock front-left corner at the stock top; +Y points to the rear. Parts must share a top plane and match the 3.175 mm thickness within 0.005 mm.
+Rotate the entire layout by 90° if X bounds exceed Y, preserving all part placements. The **Extra X / Extra Y** controls independently choose the total stock added to each dimension, in inches. Both default to 1 inch (25.4 mm total, 12.7 mm per side), and either may be set to zero. The layout stays centered: half the selected allowance is placed on each side. For example, Extra X = 0.5 inch and Extra Y = 0.25 inch adds 12.7 mm to X and 6.35 mm to Y. Stock dimensions, part coordinates, and emitted paths all use these allowances. Outer cutter paths can extend beyond the stock edges at small allowances; check travel and workholding. JSON recipes use `stock_extra_x` and `stock_extra_y` in **millimeters**, each defaulting to 25.4. Legacy `margin` recipes (millimeters per side) are converted to the new axis allowances; an explicit axis allowance takes precedence. G54 zero is the stock front-left corner at the stock top; +Y points to the rear. Parts must share a top plane and match the 3.175 mm thickness within 0.005 mm.
 
 Secure stock before boring. The optional pause after bores stops the spindle and retracts with M0 so screws can be installed through selected completed holes. Retain each finished part and keep screw heads clear of cutting paths and travel. Contours leave inner slugs; arrange their retention/removal. Fixture, screw-head, holder and travel-limit collision checks are not modeled.
 
@@ -100,7 +102,7 @@ Blind pockets, countersinks, side holes, chamfers, spline edges, wrong thickness
 node --test test_ngc.cjs
 ```
 
-Export writes one program per used cutter, `setup.json`, and standalone `preview.html` and `viewer.html`. Override settings with a JSON object and `--settings`. For example, `{"material":"aluminum","aluminum_passes":3,"extra_depth_enabled":false}` uses three contour depth passes and no spoilboard allowance. Regeneration replaces outputs for that job.
+Export writes one program per used cutter, `setup.json`, and standalone `preview.html` and `viewer.html`. Override settings with a JSON object and `--settings`. For example, `{"material":"aluminum","aluminum_passes":3,"extra_depth_enabled":false}` uses three contour depth passes and no spoilboard allowance. Feed recipe keys are `bore_feed4`, `contour_feed4`, and `contour_feed5`, all in mm/min. Defaults depend on material unless explicitly overridden. Legacy `feed4` recipes set both 4 mm feeds and `feed5` sets the 5 mm contour feed; explicit new keys take precedence. Regeneration replaces outputs for that job.
 
 ## Fresh checkout setup
 
@@ -123,7 +125,7 @@ Generated programs, previews, test reports, and virtual environments are exclude
 node --test test_ngc.cjs
 ```
 
-The generated standalone `output/viewer.html` needs only a browser. Node is only required for developer tests.
+The generated standalone `output/viewer.html` needs only a browser. Node is only required for developer tests. The optional stock-controls regression test is `node test_stock_browser.mjs`; start the app on port 8765 and Chrome with `--headless --disable-extensions --remote-debugging-port=9227` first (Node 22+). It checks default and independent allowances, zero stock, invalid entries, unit conversion, emitted toolpath positions, bearing targets, material feed defaults, and independent feed edits.
 
 ## Publish to GitHub later
 

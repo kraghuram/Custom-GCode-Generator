@@ -9,20 +9,36 @@ import cadquery as cq
 
 DEFAULTS = dict(
     material='wood', extra_depth_enabled=True, aluminum_passes=4,
-    thickness=3.175, margin=12.7, breakthrough=0.20, clearance=15.0,
-    approach=1.0, feed4=1524.0, feed5=1000.0, plunge=300.0,
+    thickness=3.175, stock_extra_x=25.4, stock_extra_y=25.4,
+    breakthrough=0.20, clearance=15.0,
+    approach=1.0, bore_feed4=1524.0, contour_feed4=1524.0, contour_feed5=1000.0, plunge=300.0,
     rpm4=22000, rpm5=22000, tool4=1, tool5=2,
-    screw_diameter=4.24, bearing_diameter=14.34, bore_pitch=0.143,
+    screw_diameter=4.24, bearing_diameter=14.3, bore_pitch=0.143,
     pause_after_bores=True, machine_retract=0.0,
 )
 
 
 def config(values=None):
-    values = values or {}
+    values = dict(values or {})
+    # Older JSON recipes used a single per-side margin, in millimeters.
+    if 'margin' in values:
+        margin = values.pop('margin')
+        if isinstance(margin, bool) or not isinstance(margin, (int, float)) or not math.isfinite(margin) or margin < 0:
+            raise ValueError('Legacy margin must be a finite, nonnegative number')
+        values.setdefault('stock_extra_x', 2*margin)
+        values.setdefault('stock_extra_y', 2*margin)
+    # Preserve saved recipes that applied one feed to every cut with a cutter.
+    for legacy, targets in {'feed4':('bore_feed4','contour_feed4'),
+                            'feed5':('contour_feed5',)}.items():
+        if legacy in values:
+            feed = values.pop(legacy)
+            for target in targets:
+                values.setdefault(target, feed)
     unknown = set(values) - set(DEFAULTS)
     if unknown:
         raise ValueError(f"Unknown settings: {', '.join(sorted(unknown))}")
-    c = DEFAULTS | values
+    material_defaults = dict(contour_feed4=300.0, contour_feed5=600.0) if values.get('material') == 'aluminum' else {}
+    c = DEFAULTS | material_defaults | values
     for k, v in c.items():
         if k == 'material':
             if v not in ('wood', 'aluminum'):
@@ -32,9 +48,12 @@ def config(values=None):
             if not isinstance(v, bool):
                 raise ValueError(f'{k} must be true or false')
             continue
+        label = {'stock_extra_x':'Extra stock X', 'stock_extra_y':'Extra stock Y'}.get(k,k)
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
-            raise ValueError(f'{k} must be a finite number')
-        if k not in ('machine_retract', 'breakthrough') and v <= 0:
+            raise ValueError(f'{label} must be a finite number')
+        if k in ('stock_extra_x', 'stock_extra_y') and v < 0:
+            raise ValueError(f'{label} must be zero or positive')
+        if k not in ('machine_retract', 'breakthrough', 'stock_extra_x', 'stock_extra_y') and v <= 0:
             raise ValueError(f'{k} must be positive')
     if abs(c['thickness'] - 3.175) > 1e-8:
         raise ValueError('This version supports 1/8 inch stock only')
@@ -135,7 +154,8 @@ def load_model(path, c):
     if rotated:
         model = model.rotate((0, 0, 0), (0, 0, 1), 90)
     b = model.BoundingBox()
-    model = model.translate((c['margin'] - b.xmin, c['margin'] - b.ymin, -b.zmax))
+    margin_x, margin_y = c['stock_extra_x']/2, c['stock_extra_y']/2
+    model = model.translate((margin_x - b.xmin, margin_y - b.ymin, -b.zmax))
     b = model.BoundingBox()
     parts = []
     for n, solid in enumerate(model.Solids(), 1):
@@ -166,7 +186,9 @@ def load_model(path, c):
                          contour_tool(c, contour_size(face_b.outerWire())))
             if a.distance(other) < cutter + .01:
                 raise ValueError(f'Parts need more than {cutter} mm separation for independent outer cuts')
-    return parts, dict(x=b.xlen + 2*c['margin'], y=b.ylen + 2*c['margin'],
+    return parts, dict(x=b.xlen + c['stock_extra_x'], y=b.ylen + c['stock_extra_y'],
+                       extra_x=c['stock_extra_x'], extra_y=c['stock_extra_y'],
+                       margin_x=margin_x, margin_y=margin_y,
                        thickness=c['thickness'], rotated=rotated,
                        part_x=b.xlen, part_y=b.ylen)
 
@@ -256,9 +278,12 @@ def build_plan(path, settings=None):
                     'Round holes up to nominal 5 mm use bores with the 4 mm cutter; all other cuts use 2D contours.',
                     'Wood uses 4 mm for every cut. Aluminum contours below 18 mm use 4 mm; 18 mm and larger use 5 mm.',
                     'Contour size is nominal diameter for circles, otherwise the smaller XY bounding dimension.',
-                    'Clearance targets: nominal 4 mm screws to 4.24 mm; nominal 14 mm bearings to 14.34 mm. Legacy 4.1/14.3 mm inputs remain supported.',
+                    f'Clearance targets: nominal 4 mm screws to {c["screw_diameter"]:g} mm; nominal 14 mm bearings to {c["bearing_diameter"]:g} mm. Legacy 4.1/14.3 mm inputs remain supported.',
+                    f'Cutting feeds: 4 mm bores {c["bore_feed4"]:g}, 4 mm contours {c["contour_feed4"]:g}, 5 mm contours {c["contour_feed5"]:g} mm/min. Helix and ramp feeds are limited by entry feed.',
                     f'Extra depth is {"enabled" if c["extra_depth_enabled"] else "disabled"}; final cutting depth {cutting_depth(c):.3f} mm.',
                     'G54 X0 Y0 = stock front-left; Z0 = stock top. Positive Y goes toward the back.',
+                    f'Stock allowance: X +{c["stock_extra_x"]:g} mm total, Y +{c["stock_extra_y"]:g} mm total, centered on the layout.',
+                    'Reduced stock allowances can put outer cutting moves outside the stock edges; check machine travel and screw positions.',
                     'Secure stock before boring; install holding screws during the spindle-off pause.',
                     'Retain every finished part through small holes; keep screws and heads clear of cutters and travel.',
                     'Contour-only cuts leave loose inner slugs. Secure or remove them appropriately.',
@@ -284,6 +309,7 @@ class Program:
         self.rpm = int(rpm)
         self.lines = ['%', f'({name} - {c["material"].upper()} REVIEW COPY)',
                       '(G54 STOCK FRONT LEFT - Z ZERO STOCK TOP)',
+                      f'(TOTAL STOCK ALLOWANCE X{fmt(c["stock_extra_x"])} Y{fmt(c["stock_extra_y"])} MM)',
                       '(VERIFY WORKHOLDING TOOL LENGTHS FEEDS AND MACHINE RETRACT)',
                       'G90 G94 G17 G91.1 G21', 'G40 G49 G80 G97', 'G54',
                       f'G53 G0 Z{fmt(c["machine_retract"])}',
@@ -304,7 +330,7 @@ class Program:
         x, y = f['center']
         r = f['radius']
         depth = cutting_depth(self.c)
-        feed_setting = self.c[f'feed{f["tool"]}']
+        feed_setting = self.c['bore_feed4'] if f['kind'] == 'bore' else self.c[f'contour_feed{f["tool"]}']
         self.add(f'({"BORE" if f["kind"] == "bore" else "2D CONTOUR"} - {f["tool"]}MM CUTTER)')
         self.add(f'({f["id"]} CAD {fmt(f["nominal"])} TARGET {fmt(f["target"])} MM)')
         self.start((x+r, y))
@@ -404,9 +430,9 @@ def generate(plan):
             if f['kind'] == 'inner_circle':
                 program.circle(f, cutting_depth(c))
             else:
-                program.contour(f, c[f'feed{tool}'])
+                program.contour(f, c[f'contour_feed{tool}'])
         for f in outer:
-            program.contour(f, c[f'feed{tool}'])
+            program.contour(f, c[f'contour_feed{tool}'])
         files[f'{stem}_{tool}mm_REVIEW.ngc'] = program.finish()
     return files
 

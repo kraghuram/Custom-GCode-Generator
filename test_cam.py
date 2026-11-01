@@ -76,7 +76,7 @@ class CAMTests(unittest.TestCase):
         self.assertAlmostEqual(p['stock']['x'],265.4,places=4)
         self.assertAlmostEqual(p['stock']['y'],316.45,places=4)
         self.assertTrue(p['stock']['rotated'])
-        self.assertEqual(sum(abs(f['target']-14.34)<1e-5 for f in p['inner']),2)
+        self.assertEqual(sum(abs(f['target']-14.3)<1e-5 for f in p['inner']),2)
         for f in p['bores']:
             self.assertAlmostEqual(f['target'],4.24)
             self.assertAlmostEqual(f['radius'],.12)
@@ -104,7 +104,7 @@ class CAMTests(unittest.TestCase):
                    for k,v in files.items()}
         four_result = next(v for k,v in results.items() if '_4mm_' in k)
         self.assertEqual(four_result['arcs'],2232)
-        self.assertEqual(four_result['swept_circle_diameters'],[4.24,14.34])
+        self.assertEqual(four_result['swept_circle_diameters'],[4.24,14.3])
         five_result = next(v for k,v in results.items() if '_5mm_' in k)
         self.assertEqual(five_result['swept_circle_diameters'],[78.74])
         destination = ROOT/'output'/'aluminum'
@@ -137,7 +137,7 @@ class CAMTests(unittest.TestCase):
             p = self.model_plan(part, {'material':material})
             features = {round(f['nominal'],2):f for f in p['features']}
             self.assertAlmostEqual(features[4]['target'],4.24)
-            self.assertAlmostEqual(features[14]['target'],14.34)
+            self.assertAlmostEqual(features[14]['target'],14.3)
             self.assertEqual({round(f['nominal'],2) for f in p['bores']},{4,5})
             for d,f in features.items():
                 self.assertEqual(f['tool'],5 if material=='aluminum' and d>=18 else 4)
@@ -203,6 +203,91 @@ class CAMTests(unittest.TestCase):
             self.assertEqual(xy_cuts,expected)
             self.assertEqual(contours.count('SINGLE FULL-DEPTH CONTOUR'),4)
             self.assertNotIn('CONTOUR DEPTH ',contours)
+
+    def test_material_feed_defaults_and_legacy_overrides(self):
+        wood = config()
+        aluminum = config({'material':'aluminum'})
+        self.assertEqual((wood['bore_feed4'],wood['contour_feed4'],wood['contour_feed5']),
+                         (1524,1524,1000))
+        self.assertEqual((aluminum['bore_feed4'],aluminum['contour_feed4'],aluminum['contour_feed5']),
+                         (1524,300,600))
+        legacy = config({'material':'aluminum','feed4':800,'feed5':700,'contour_feed4':350})
+        self.assertEqual((legacy['bore_feed4'],legacy['contour_feed4'],legacy['contour_feed5']),
+                         (800,350,700))
+        self.assertNotIn('feed4',legacy)
+        for key in ('bore_feed4','contour_feed4','contour_feed5'):
+            for value in (0,-1,True,float('nan'),float('inf')):
+                with self.subTest(key=key,value=value), self.assertRaises(ValueError):
+                    config({key:value})
+
+    def test_emitted_feeds_are_independent_for_bores_and_both_contour_tools(self):
+        for material in ('wood','aluminum'):
+            for overrides in ({}, {'bore_feed4':900,'contour_feed4':275,'contour_feed5':575}):
+                settings = config({'material':material,**overrides})
+                plan = dict(self.plan,settings=settings)
+                if material == 'aluminum':
+                    plan = build_plan(SAMPLE,settings)
+                for name,program in generate(plan).items():
+                    tool = 5 if '_5mm_' in name else 4
+                    kind = None
+                    seen = set()
+                    feeds = []
+                    def check_feeds():
+                        if feeds:
+                            expected = settings['bore_feed4' if kind=='bore' else f'contour_feed{tool}']
+                            self.assertTrue(all(0 < f <= expected for f in feeds))
+                            self.assertAlmostEqual(feeds[-1],expected)
+                    for line in program.splitlines():
+                        if line.startswith(('(BORE -','(2D CONTOUR -','(PART ')):
+                            check_feeds()
+                            kind = 'bore' if line.startswith('(BORE -') else 'contour'
+                            seen.add(kind)
+                            feeds = []
+                        if line.startswith(('G1 X','G3 X')):
+                            feeds.append(float(re.search(r'F([\d.]+)',line).group(1)))
+                    check_feeds()
+                    self.assertIn('contour',seen)
+                    if tool==4:
+                        self.assertIn('bore',seen)
+
+    def test_independent_stock_allowances_shift_geometry_and_gcode(self):
+        plan = build_plan(SAMPLE, {'stock_extra_x':12.7, 'stock_extra_y':6.35})
+        self.assertAlmostEqual(plan['stock']['x'],252.7)
+        self.assertAlmostEqual(plan['stock']['y'],297.4)
+        self.assertAlmostEqual(plan['stock']['margin_x'],6.35)
+        self.assertAlmostEqual(plan['stock']['margin_y'],3.175)
+        original = {f['id']:f for f in self.plan['features']}
+        for f in plan['features']:
+            self.assertAlmostEqual(f['center'][0],original[f['id']]['center'][0]-6.35)
+            self.assertAlmostEqual(f['center'][1],original[f['id']]['center'][1]-9.525)
+        program = next(iter(generate(plan).values()))
+        first_xy = next(line for line in program.splitlines() if line.startswith('G0 X'))
+        x,y = [float(v) for v in re.search(r'X([-\d.]+) Y([-\d.]+)',first_xy).groups()]
+        first = plan['bores'][0]
+        self.assertAlmostEqual(x,original[first['id']]['center'][0]-6.35+first['radius'],places=5)
+        self.assertAlmostEqual(y,original[first['id']]['center'][1]-9.525,places=5)
+
+    def test_zero_stock_allowances_allow_outer_travel_beyond_stock_edges(self):
+        plan = build_plan(SAMPLE, {'stock_extra_x':0,'stock_extra_y':0})
+        self.assertAlmostEqual(plan['stock']['x'],240)
+        self.assertAlmostEqual(plan['stock']['y'],291.05)
+        self.assertAlmostEqual(min(x for x,y in plan['outlines'][0]['outer']),0)
+        self.assertAlmostEqual(min(y for x,y in plan['outlines'][0]['outer']),0)
+        self.assertAlmostEqual(min(x for x,y in plan['outer'][0]['points']),-2)
+        self.assertAlmostEqual(min(y for x,y in plan['outer'][0]['points']),-2)
+        program = next(iter(generate(plan).values()))
+        self.assertRegex(program,r'G1 X-2(?: |\n)')
+        self.assertTrue(any('outside the stock edges' in n for n in plan['notes']))
+
+    def test_stock_allowance_validation_and_legacy_recipes(self):
+        c = config({'margin':3,'stock_extra_x':8})
+        self.assertEqual((c['stock_extra_x'],c['stock_extra_y']),(8,6))
+        self.assertEqual(config({'margin':0})['stock_extra_y'],0)
+        self.assertNotIn('margin',c)
+        for values in ({'stock_extra_x':-1},{'stock_extra_y':float('nan')},
+                       {'stock_extra_x':True},{'margin':-1},{'margin':float('inf')}):
+            with self.subTest(values=values), self.assertRaises(ValueError):
+                config(values)
 
     def test_non_prismatic_and_wrong_thickness_rejected(self):
         with self.assertRaisesRegex(ValueError,'3.175'):
