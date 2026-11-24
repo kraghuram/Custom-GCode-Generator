@@ -20,16 +20,16 @@ const wait=async expression=>{for(let i=0;i<300;i++){if(await ev(expression))ret
 const generate=async()=>{await ev('document.getElementById("build").click()');await wait('!!result||document.getElementById("status").className==="error"');const r=await ev('result');if(!r)throw Error(await ev('document.getElementById("status").textContent'));return r;};
 try{
  await call('Runtime.enable');await call('Page.enable');await call('Page.bringToFront');await call('Emulation.setDeviceMetricsOverride',{width:1500,height:1700,deviceScaleFactor:1,mobile:false});await call('Page.navigate',{url:base});await wait('!!document.getElementById("stock_extra_x")');
- check(await ev('document.getElementById("stock_extra_x").value==="1"&&document.getElementById("stock_extra_y").value==="1"'),'Defaults must be one total inch per axis');
+ check(await ev('document.getElementById("stock_extra_x").value==="0.5"&&document.getElementById("stock_extra_y").value==="0.5"'),'Defaults must be half a total inch per axis');
  const {root:doc}=await call('DOM.getDocument'),{nodeId}=await call('DOM.querySelector',{nodeId:doc.nodeId,selector:'#file'});
  await call('DOM.setFileInputFiles',{nodeId,files:[path.join(root,'examples/TopPlate.step')]});await ev('document.getElementById("file").dispatchEvent(new Event("change"))');
- let r=await generate();near(r.plan.stock.x,265.4);near(r.plan.stock.y,316.45);
+ let r=await generate();near(r.plan.stock.x,252.7);near(r.plan.stock.y,303.75);
  await ev('document.getElementById("stock_extra_x").value="0.5";document.getElementById("stock_extra_y").value="0.25";document.getElementById("stock_extra_x").dispatchEvent(new Event("input"))');
  check(await ev('document.querySelectorAll("#exports a[download]").length===0'),'Stale downloads retained');
  r=await generate();near(r.plan.settings.stock_extra_x,12.7);near(r.plan.settings.stock_extra_y,6.35);near(r.plan.stock.x,252.7);near(r.plan.stock.y,297.4);
  check(await ev('document.getElementById("stock_extra_x").value==="0.5"&&document.getElementById("stock_extra_y").value==="0.25"'),'Display did not convert mm back to inches');
  let p=parse(Object.values(r.files)[0]);near(p.bounds.min[0],4.35);near(p.bounds.min[1],1.175);
- check(await ev('document.getElementById("stock").textContent==="252.7 × 297.4"'),'Stock preview is stale');
+ check(await ev('document.getElementById("stock").textContent==="9.949 × 11.709 in"'),'Stock preview is stale');
  await ev('document.getElementById("stock_extra_x").value="0";document.getElementById("stock_extra_y").value="0";document.getElementById("stock_extra_x").dispatchEvent(new Event("input"))');
  r=await generate();near(r.plan.stock.x,240);near(r.plan.stock.y,291.05);p=parse(Object.values(r.files)[0]);near(p.bounds.min[0],-2);near(p.bounds.min[1],-2);
  await ev('document.getElementById("stock_extra_x").value="";document.getElementById("stock_extra_x").dispatchEvent(new Event("input"));document.getElementById("build").click()');

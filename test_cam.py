@@ -73,8 +73,8 @@ class CAMTests(unittest.TestCase):
     def test_topplate_geometry_and_overrides(self):
         p = self.plan
         self.assertEqual((len(p['bores']),len(p['inner']),len(p['outer'])),(44,3,1))
-        self.assertAlmostEqual(p['stock']['x'],265.4,places=4)
-        self.assertAlmostEqual(p['stock']['y'],316.45,places=4)
+        self.assertAlmostEqual(p['stock']['x'],252.7,places=4)
+        self.assertAlmostEqual(p['stock']['y'],303.75,places=4)
         self.assertTrue(p['stock']['rotated'])
         self.assertEqual(sum(abs(f['target']-14.3)<1e-5 for f in p['inner']),2)
         for f in p['bores']:
@@ -83,10 +83,10 @@ class CAMTests(unittest.TestCase):
         self.assertTrue(any(abs(f['target']-78.74)<1e-5 for f in p['inner']))
         self.assertLess(signed_area(p['outer'][0]['points']),0)
         outer = p['outer'][0]['points']
-        self.assertAlmostEqual(min(x for x,y in outer),10.7,places=4)
-        self.assertAlmostEqual(max(x for x,y in outer),254.7,places=4)
-        self.assertAlmostEqual(min(y for x,y in outer),10.7,places=4)
-        self.assertAlmostEqual(max(y for x,y in outer),305.75,places=4)
+        self.assertAlmostEqual(min(x for x,y in outer),4.35,places=4)
+        self.assertAlmostEqual(max(x for x,y in outer),248.35,places=4)
+        self.assertAlmostEqual(min(y for x,y in outer),4.35,places=4)
+        self.assertAlmostEqual(max(y for x,y in outer),299.4,places=4)
         perimeter = sum(math.dist(a,b) for a,b in zip(outer,outer[1:]))
         self.assertAlmostEqual(perimeter, 2*(240+291.05)+2*math.pi*2, delta=.2)
 
@@ -100,10 +100,10 @@ class CAMTests(unittest.TestCase):
         self.assertEqual(four.count('\nM0\n'),1)
         self.assertNotIn('\nM0\n',five)
         self.assertIn('M5\nG53 G0 Z0\n(INSTALL',four)
-        results = {k:validate_program(v,self.plan['stock'],3.375,2 if '_4mm_' in k else 2.5)
+        results = {k:validate_program(v,self.plan['stock'],3.175,2 if '_4mm_' in k else 2.5)
                    for k,v in files.items()}
         four_result = next(v for k,v in results.items() if '_4mm_' in k)
-        self.assertEqual(four_result['arcs'],2232)
+        self.assertEqual(four_result['arcs'],2144)
         self.assertEqual(four_result['swept_circle_diameters'],[4.24,14.3])
         five_result = next(v for k,v in results.items() if '_5mm_' in k)
         self.assertEqual(five_result['swept_circle_diameters'],[78.74])
@@ -258,14 +258,14 @@ class CAMTests(unittest.TestCase):
         self.assertAlmostEqual(plan['stock']['margin_y'],3.175)
         original = {f['id']:f for f in self.plan['features']}
         for f in plan['features']:
-            self.assertAlmostEqual(f['center'][0],original[f['id']]['center'][0]-6.35)
-            self.assertAlmostEqual(f['center'][1],original[f['id']]['center'][1]-9.525)
+            self.assertAlmostEqual(f['center'][0],original[f['id']]['center'][0])
+            self.assertAlmostEqual(f['center'][1],original[f['id']]['center'][1]-3.175)
         program = next(iter(generate(plan).values()))
         first_xy = next(line for line in program.splitlines() if line.startswith('G0 X'))
         x,y = [float(v) for v in re.search(r'X([-\d.]+) Y([-\d.]+)',first_xy).groups()]
         first = plan['bores'][0]
-        self.assertAlmostEqual(x,original[first['id']]['center'][0]-6.35+first['radius'],places=5)
-        self.assertAlmostEqual(y,original[first['id']]['center'][1]-9.525,places=5)
+        self.assertAlmostEqual(x,original[first['id']]['center'][0]+first['radius'],places=5)
+        self.assertAlmostEqual(y,original[first['id']]['center'][1]-3.175,places=5)
 
     def test_zero_stock_allowances_allow_outer_travel_beyond_stock_edges(self):
         plan = build_plan(SAMPLE, {'stock_extra_x':0,'stock_extra_y':0})

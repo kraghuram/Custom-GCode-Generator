@@ -1,0 +1,10 @@
+{
+  "material": "aluminum",
+  "lightening_enabled": true,
+  "lightening_diameter": 25,
+  "lightening_rib": 10,
+  "lightening_border": 10,
+  "lightening_hole_clearance": 10,
+  "lightening_pattern": "rounded_triangle",
+  "lightening_corner_radius": 3
+}

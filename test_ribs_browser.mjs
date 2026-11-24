@@ -1,0 +1,62 @@
+// Lightening UI regression test: Chrome --headless --disable-extensions --remote-debugging-port=9229.
+// Run app.py on port 8765 first; requires Node 22+ and no npm packages.
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {createRequire} from 'node:module';
+const root=path.dirname(fileURLToPath(import.meta.url));
+const {parse}=createRequire(import.meta.url)('./ngc.js');
+const base=process.env.PLATE_CAM_URL||'http://127.0.0.1:8765';
+const port=process.env.RIB_CDP_PORT||9229;
+const tabs=await(await fetch(`http://127.0.0.1:${port}/json`)).json();
+const ws=new WebSocket(tabs.find(t=>t.type==='page').webSocketDebuggerUrl);
+await new Promise((resolve,reject)=>{ws.onopen=resolve;ws.onerror=reject;});
+let nextId=0;const pending=new Map(),errors=[];
+ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.method==='Runtime.exceptionThrown')errors.push(JSON.stringify(m.params.exceptionDetails));if(m.id){const p=pending.get(m.id);pending.delete(m.id);m.error?p.reject(Error(JSON.stringify(m.error))):p.resolve(m.result);}};
+const call=(method,params={})=>new Promise((resolve,reject)=>{const id=++nextId;pending.set(id,{resolve,reject});ws.send(JSON.stringify({id,method,params}));});
+const ev=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
+const check=(v,s)=>{if(!v)throw Error(s);};const near=(a,b)=>check(Math.abs(a-b)<1e-5,`${a} != ${b}`);
+const wait=async expression=>{for(let i=0;i<900;i++){if(await ev(expression))return;await new Promise(r=>setTimeout(r,100));}throw Error('Timeout: '+expression);};
+const generate=async()=>{await ev('document.getElementById("build").click()');await wait('!!result||document.getElementById("status").className==="error"');const r=await ev('result');if(!r)throw Error(await ev('document.getElementById("status").textContent'));return r;};
+try{
+ await call('Runtime.enable');await call('Page.enable');await call('Emulation.setDeviceMetricsOverride',{width:1550,height:2350,deviceScaleFactor:1,mobile:false});await call('Page.navigate',{url:base});await wait('!!document.getElementById("ribSettings")');
+ const {root:doc}=await call('DOM.getDocument'),{nodeId}=await call('DOM.querySelector',{nodeId:doc.nodeId,selector:'#file'});
+ await call('DOM.setFileInputFiles',{nodeId,files:[path.join(root,'examples/TopPlate.step')]});await ev('$("file").dispatchEvent(new Event("change"));$("material").value="aluminum";$("material").dispatchEvent(new Event("change"));$("lightening_enabled").checked=true;$("lightening_enabled").dispatchEvent(new Event("change"));$("lightening_pattern").value="custom_ribs";$("lightening_pattern").dispatchEvent(new Event("change"))');
+ check(await ev('!$("ribSettings").hidden&&$("lightening_diameter").disabled'),'Rib controls missing or irrelevant size control enabled');
+ let r=await generate();check(r.plan.rib_anchors.length===47,'Sample hole anchors missing');
+ check(await ev('document.querySelectorAll("[data-rib-anchor]").length===47'),'Hole handles not visible');
+ const pair=r.plan.rib_anchors.slice(0,2).map(a=>a.id);
+ for(const id of pair)await ev(`document.querySelector('[data-rib-anchor="${id}"]').dispatchEvent(new MouseEvent('click',{bubbles:true}))`);
+ check(await ev('ribConnections.length===1&&!result&&$("exports").children.length===0'),'Drawing a rib did not invalidate stale downloads');
+ check(await ev('document.querySelectorAll("[data-rib]").length===1'),'Draft rib not visible');
+ await ev(`document.querySelector('[data-rib-anchor="${pair[0]}"]').dispatchEvent(new MouseEvent('click',{bubbles:true}));$("edgeRib").click()`);
+ check(await ev('ribConnections.length===2&&ribConnections.some(p=>p.includes("P1-EDGE"))'),'Border connection missing');
+ await ev('document.querySelector("[data-rib]").dispatchEvent(new MouseEvent("click",{bubbles:true}))');
+ check(await ev('ribConnections.length===1'),'Click-to-remove failed');
+ await ev('$("suggestRibs").click()');const connectionCount=await ev('ribConnections.length');check(connectionCount>40,'Suggested network missing');
+ r=await generate();check(r.plan.lightening.count>0,'Connected ribs produced no openings');
+ check(r.plan.settings.rib_connections.length===connectionCount,'Connections not preserved in saved recipe');
+ check(r.plan.lightening.rib_lines.length===connectionCount,'Backend connections differ from editor');
+ check(await ev('document.querySelectorAll("[data-lightening]").length===result.plan.lightening.count'),'Opening preview mismatch');
+ check(await ev('Array.from(document.querySelectorAll("#ribList button")).every(b=>!b.disabled)'),'Remove buttons remain disabled after generation');
+ const count=Object.values(r.files).reduce((sum,body)=>sum+(body.match(/LIGHTENING THROUGH CUT/g)||[]).length,0);check(count===r.plan.lightening.count,'G-code opening count mismatch');
+ for(const body of Object.values(r.files))near(parse(body).summary.minZ,-3.375);
+ check(await ev('Array.from(document.querySelectorAll("#exports a")).some(a=>a.download.endsWith("_rib_recipe.json"))'),'Recipe download missing');
+ const saved=r;fs.writeFileSync(path.join(root,'output/rib-example-settings.json'),JSON.stringify(r.plan.settings,null,2)+'\n');
+ const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});fs.writeFileSync(path.join(root,'output/ribs-preview.png'),Buffer.from(shot.data,'base64'));
+ await ev('$("clearRibs").click()');check(await ev('ribConnections.length===0&&!result'),'Clear ribs did not clear connections or invalidate downloads');
+ // The clear action invalidated links; the saved JSON is imported through the actual file input.
+ const {nodeId:recipeNode}=await call('DOM.querySelector',{nodeId:doc.nodeId,selector:'#ribRecipe'});
+ await call('DOM.setFileInputFiles',{nodeId:recipeNode,files:[path.join(root,'output/rib-example-settings.json')]});await ev('$("ribRecipe").dispatchEvent(new Event("change"))');await wait('$("status").textContent.includes("Rib recipe loaded")');
+ check(await ev(`ribConnections.length===${connectionCount}&&!result`),'Recipe import lost connections or left stale toolpaths');
+ await ev('$("clearRibs").click()');
+ r=await generate();check(r.plan.lightening.count===0&&r.plan.lightening.skipped_regions>0,'Unconnected collars not kept solid');
+ await ev('$("material").value="wood";$("material").dispatchEvent(new Event("change"))');r=await generate();check(r.plan.lightening.count===0&&!r.plan.lightening.enabled,'Wood generated rib cuts');
+ check(await ev('$("suggestRibs").disabled'),'Wood editor actions enabled');
+ await ev('$("material").value="aluminum";$("material").dispatchEvent(new Event("change"));$("suggestRibs").click()');check(await ev('ribConnections.length>0'),'Draft connections absent before file-reset test');
+ await call('DOM.setFileInputFiles',{nodeId,files:[path.join(root,'examples/TopPlate.step')]});await ev('$("file").dispatchEvent(new Event("change"))');
+ check(await ev('ribConnections.length===0&&previewPlan===null'),'Loading a STEP retained old model connections');
+ check(errors.length===0,'Browser errors '+errors.join(', '));
+ const report={manual_connections:true,border_connections:true,click_to_remove:true,suggested_connections:connectionCount,generated_openings:saved.plan.lightening.count,reduction_percent:saved.plan.lightening.reduction_percent,recipe_preserves_connections:true,recipe_import_and_export:true,preview_matches_actual_gcode:true,unconnected_islands_retained:true,wood_ignored:true,new_file_clears_connections:true,javascript_errors:errors};
+ fs.writeFileSync(path.join(root,'output/rib-browser-validation.json'),JSON.stringify(report,null,2)+'\n');console.log(JSON.stringify(report,null,2));
+}finally{ws.close();}

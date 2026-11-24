@@ -1,0 +1,70 @@
+// Lightening UI regression test: Chrome --headless --disable-extensions --remote-debugging-port=9228.
+// Run app.py on port 8765 first; requires Node 22+ and no npm packages.
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {createRequire} from 'node:module';
+const root=path.dirname(fileURLToPath(import.meta.url));
+const {parse}=createRequire(import.meta.url)('./ngc.js');
+const base=process.env.PLATE_CAM_URL||'http://127.0.0.1:8765';
+const port=process.env.LIGHTENING_CDP_PORT||9228;
+const tabs=await(await fetch(`http://127.0.0.1:${port}/json`)).json();
+const ws=new WebSocket(tabs.find(t=>t.type==='page').webSocketDebuggerUrl);
+await new Promise((resolve,reject)=>{ws.onopen=resolve;ws.onerror=reject;});
+let nextId=0;const pending=new Map(),errors=[];
+ws.onmessage=e=>{const m=JSON.parse(e.data);if(m.method==='Runtime.exceptionThrown')errors.push(JSON.stringify(m.params.exceptionDetails));if(m.id){const p=pending.get(m.id);pending.delete(m.id);m.error?p.reject(Error(JSON.stringify(m.error))):p.resolve(m.result);}};
+const call=(method,params={})=>new Promise((resolve,reject)=>{const id=++nextId;pending.set(id,{resolve,reject});ws.send(JSON.stringify({id,method,params}));});
+const ev=async expression=>{const r=await call('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(JSON.stringify(r.exceptionDetails));return r.result.value;};
+const check=(v,s)=>{if(!v)throw Error(s);};const near=(a,b)=>check(Math.abs(a-b)<1e-5,`${a} != ${b}`);
+const wait=async expression=>{for(let i=0;i<900;i++){if(await ev(expression))return;await new Promise(r=>setTimeout(r,100));}throw Error('Timeout: '+expression);};
+const generate=async()=>{await ev('document.getElementById("build").click()');await wait('!!result||document.getElementById("status").className==="error"');const r=await ev('result');if(!r)throw Error(await ev('document.getElementById("status").textContent'));return r;};
+try{
+ await call('Runtime.enable');await call('Page.enable');await call('Emulation.setDeviceMetricsOverride',{width:1500,height:2100,deviceScaleFactor:1,mobile:false});await call('Page.navigate',{url:base});await wait('!!document.getElementById("lightening_enabled")');
+ check(await ev('!$("lightening_enabled").checked&&$("lightening_enabled").disabled'),'Wood must start with lightening off and disabled');
+ const {root:doc}=await call('DOM.getDocument'),{nodeId}=await call('DOM.querySelector',{nodeId:doc.nodeId,selector:'#file'});
+ await call('DOM.setFileInputFiles',{nodeId,files:[path.join(root,'examples/TopPlate.step')]});await ev('$("file").dispatchEvent(new Event("change"))');
+ await ev('$("material").value="aluminum";$("material").dispatchEvent(new Event("change"))');
+ check(await ev('!$("lightening_enabled").disabled&&$("lightening_diameter").disabled'),'Aluminum toggle state incorrect');
+ const baseline=await generate();check(baseline.plan.lightening.count===0,'Lightening must default off');
+ await ev('$("lightening_enabled").checked=true;$("lightening_enabled").dispatchEvent(new Event("change"))');
+ check(await ev('!$("lightening_diameter").disabled&&$("exports").children.length===0'),'Enable must unlock controls and invalidate downloads');
+ const enabled=await generate();check(enabled.plan.lightening.count>0,'No lightening generated');
+ near(enabled.plan.settings.lightening_diameter,25);check(enabled.plan.lightening.reduction_percent>0,'Missing weight estimate');
+ check(await ev('document.querySelectorAll("[data-lightening]").length===result.plan.lightening.count'),'Preview does not match generated openings');
+ check(await ev('$("lighteningSummary").textContent.includes("weight reduction")&&$("holes").textContent.includes("Generated")'),'Summary or generated operation labels missing');
+ const five=Object.entries(enabled.files).find(([name])=>name.includes('_5mm_'))[1];
+ check(five.includes('LIGHTENING THROUGH CUT'),'Generated contours missing from exported G-code');
+ const parsed=parse(five);near(parsed.summary.minZ,-3.375);check(parsed.summary.arcs>16,'Lightening not present in actual NGC paths');
+ const screenshot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});fs.writeFileSync(path.join(root,'output/lightening-preview.png'),Buffer.from(screenshot.data,'base64'));
+ const patterns={circle:enabled.plan.lightening.count};
+ check(await ev('$("lightening_corner_radius").disabled'),'Circle corner control must be disabled');
+ for(const pattern of ['rounded_triangle','rounded_hexagon']){
+  await ev(`$("lightening_pattern").value=${JSON.stringify(pattern)};$("lightening_pattern").dispatchEvent(new Event("change"))`);
+  check(await ev('!$("lightening_corner_radius").disabled&&$("exports").children.length===0'),'Pattern changes must unlock radius and invalidate downloads');
+  const r=await generate();check(r.plan.lightening.count>0,pattern+' generated no openings');
+  check(r.plan.inner.filter(f=>f.generated).every(f=>f.pattern===pattern&&f.boundary?.length>6&&f.points?.length>6),'Polygon geometry missing');
+  check(await ev('document.querySelectorAll("path[data-lightening]").length===result.plan.lightening.count'),'Polygon preview must show opening boundaries');
+  check(await ev('$("holes").textContent.includes($("lightening_pattern").value.replaceAll("_"," "))'),'Pattern table label missing');
+  const expectedTool=pattern==='rounded_triangle'?4:5;
+  check(r.plan.inner.filter(f=>f.generated).every(f=>f.tool===expectedTool),'Actual rounded bounds did not select cutter');
+  const body=Object.entries(r.files).find(([name])=>name.includes('_'+expectedTool+'mm_'))[1];
+  check(body.includes(pattern.toUpperCase())&&body.includes('CORNER R3 MM'),'Pattern metadata missing from G-code');
+  near(parse(body).summary.minZ,-3.375);
+  patterns[pattern]=r.plan.lightening.count;
+  const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});fs.writeFileSync(path.join(root,'output/'+pattern+'-preview.png'),Buffer.from(shot.data,'base64'));
+ }
+ await ev('$("lightening_corner_radius").value="1";$("lightening_corner_radius").dispatchEvent(new Event("input"));$("build").click()');await wait('$("status").className==="error"');check(await ev('$("status").textContent.includes("at least")'),'Undersized corner radius not rejected');
+ await ev('$("lightening_corner_radius").value="3";$("lightening_pattern").value="circle";$("lightening_pattern").dispatchEvent(new Event("change"))');
+ await ev('$("lightening_enabled").checked=false;$("lightening_enabled").dispatchEvent(new Event("change"))');
+ const disabled=await generate();check(disabled.plan.lightening.count===0,'Disable retained generated openings');
+ check(JSON.stringify(disabled.files)===JSON.stringify(baseline.files),'Disabling did not restore original toolpaths');
+ await ev('$("lightening_enabled").checked=true;$("lightening_enabled").dispatchEvent(new Event("change"));$("lightening_border").value="200";$("lightening_border").dispatchEvent(new Event("input"))');
+ const empty=await generate();check(empty.plan.lightening.count===0,'Oversized border allowed openings');check(await ev('$("lighteningSummary").textContent.startsWith("0 lightening openings")'),'No-room result not visible');
+ await ev('$("lightening_diameter").value="4";$("lightening_diameter").dispatchEvent(new Event("input"));$("build").click()');await wait('$("status").className==="error"');check(await ev('$("status").textContent.includes("exceed 5")'),'Invalid diameter not rejected');
+ await ev('$("lightening_diameter").value="25";$("lightening_border").value="10";$("material").value="wood";$("material").dispatchEvent(new Event("change"))');
+ const wood=await generate();check(wood.plan.settings.lightening_enabled&&!wood.plan.lightening.enabled&&wood.plan.lightening.count===0,'Wood generated lightening');
+ check(await ev('$("lightening_enabled").disabled&&$("lightening_diameter").disabled'),'Wood controls not disabled');
+ check(errors.length===0,'JavaScript errors '+errors.join(', '));
+ const report={default_off:true,aluminum_only:true,patterns,corner_radius_validation:true,generated_openings:enabled.plan.lightening.count,reduction_percent:enabled.plan.lightening.reduction_percent,preview_matches_gcode:true,disable_restores_original_paths:true,no_room_reported:true,invalid_diameter_rejected:true,javascript_errors:errors};
+ fs.writeFileSync(path.join(root,'output/lightening-browser-validation.json'),JSON.stringify(report,null,2)+'\n');console.log(JSON.stringify(report,null,2));
+}finally{ws.close();}
