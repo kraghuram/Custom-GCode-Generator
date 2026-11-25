@@ -3,28 +3,48 @@ from __future__ import annotations
 
 import json
 import math
+import hashlib
 from pathlib import Path
 import cadquery as cq
 
 
 DEFAULTS = dict(
-    material='wood', extra_depth_enabled=False, aluminum_passes=4,
+    material='wood', extra_depth_enabled=False,
+    aluminum_passes4=3, aluminum_passes5=2,
     thickness=3.175, stock_extra_x=12.7, stock_extra_y=12.7,
     breakthrough=0.20, clearance=15.0,
     approach=1.0, bore_feed4=1524.0, contour_feed4=1524.0, contour_feed5=1000.0, plunge=300.0,
     rpm4=22000, rpm5=22000, tool4=1, tool5=2,
     screw_diameter=4.24, bearing_diameter=14.3, bore_pitch=0.143,
     pause_after_bores=True, machine_retract=0.0,
-    lightening_enabled=False, lightening_diameter=25.0, lightening_rib=10.0,
-    lightening_border=10.0, lightening_hole_clearance=10.0,
-    lightening_pattern='circle', lightening_corner_radius=3.0,
-    rib_connections=[], lightening_bearing_clearance=10.0, lightening_min_area=50.0,
+    lightening_enabled=False, lightening_rib=6.0,
+    lightening_border=6.0, lightening_hole_clearance=4.0,
+    lightening_corner_radius=2.55, rib_layout_mode='auto',
+    rib_layout_version=4, rib_connections=[], web_edges=[], strong_hole_ids=[],
+    lightening_bearing_clearance=4.0, lightening_min_area=30.0,
+    lightening_max_span=80.0, lightening_near_hole_span=60.0, lightening_min_angle=10.0,
+    lightening_target_reduction=60.0, bearing_spoke_count=5, star_rotation_deg=30.0,
 )
 
 
 def config(values=None):
     values = dict(values or {})
+    # Migrate recipes created before pass counts were split by cutter.
+    legacy_aluminum_passes = values.pop('aluminum_passes', None)
+    if legacy_aluminum_passes is not None:
+        values.setdefault('aluminum_passes4', legacy_aluminum_passes)
+        values.setdefault('aluminum_passes5', legacy_aluminum_passes)
+    # Shape-pocket recipes now migrate to automatic ribs. Existing custom-rib
+    # recipes with saved connections remain exact/manual layouts.
+    legacy_pattern = values.pop('lightening_pattern', None)
+    values.pop('lightening_diameter', None)
+    if legacy_pattern not in (None, 'circle', 'rounded_triangle', 'rounded_hexagon', 'custom_ribs', 'auto_ribs'):
+        raise ValueError('Legacy lightening pattern is not recognized')
+    if 'rib_layout_mode' not in values and legacy_pattern is not None:
+        values['rib_layout_mode'] = ('manual' if legacy_pattern == 'custom_ribs'
+                                     and values.get('rib_connections') else 'auto')
     values.setdefault('rib_connections', [])
+    values.setdefault('web_edges', [])
     # Older JSON recipes used a single per-side margin, in millimeters.
     if 'margin' in values:
         margin = values.pop('margin')
@@ -45,9 +65,9 @@ def config(values=None):
     material_defaults = dict(contour_feed4=300.0, contour_feed5=600.0) if values.get('material') == 'aluminum' else {}
     c = DEFAULTS | material_defaults | values
     for k, v in c.items():
-        if k == 'lightening_pattern':
-            if v not in ('circle', 'rounded_triangle', 'rounded_hexagon', 'custom_ribs'):
-                raise ValueError('Lightening pattern must be circle, rounded_triangle, rounded_hexagon, or custom_ribs')
+        if k == 'rib_layout_mode':
+            if v not in ('auto', 'manual'):
+                raise ValueError('Rib layout mode must be auto or manual')
             continue
         if k == 'rib_connections':
             if not isinstance(v,list) or len(v)>300:
@@ -62,6 +82,32 @@ def config(values=None):
                     pairs.append(key)
             c[k] = pairs
             continue
+        if k == 'web_edges':
+            if not isinstance(v,list) or len(v)>2000:
+                raise ValueError('Web edges must be a list of at most 2000 segments')
+            edges=[]
+            for i,edge in enumerate(v,1):
+                if not isinstance(edge,dict) or set(edge)-{'id','part','points','source'}:
+                    raise ValueError('Each web edge must contain only id, part, points and source')
+                points=edge.get('points')
+                part=edge.get('part')
+                if (isinstance(part,bool) or not isinstance(part,int) or part<1 or
+                    not isinstance(points,list) or len(points)!=2 or
+                    any(not isinstance(p,list) or len(p)!=2 or
+                        any(isinstance(x,bool) or not isinstance(x,(int,float)) or not math.isfinite(x) for x in p)
+                        for p in points) or math.dist(*points)<.001):
+                    raise ValueError(f'Invalid web edge at position {i}')
+                edges.append(dict(id=str(edge.get('id',f'E{i}'))[:80],part=part,
+                                  points=[[float(x),float(y)] for x,y in points],
+                                  source=str(edge.get('source','manual'))[:20]))
+            c[k]=edges
+            continue
+        if k == 'strong_hole_ids':
+            if (not isinstance(v,list) or len(v)>300 or
+                any(not isinstance(ident,str) or len(ident)>80 for ident in v)):
+                raise ValueError('Strong hole IDs must be a list of at most 300 hole IDs')
+            c[k]=sorted(set(v))
+            continue
         if k == 'material':
             if v not in ('wood', 'aluminum'):
                 raise ValueError('Material must be wood or aluminum')
@@ -75,7 +121,8 @@ def config(values=None):
             raise ValueError(f'{label} must be a finite number')
         if k in ('stock_extra_x', 'stock_extra_y') and v < 0:
             raise ValueError(f'{label} must be zero or positive')
-        if k not in ('machine_retract', 'breakthrough', 'stock_extra_x', 'stock_extra_y') and v <= 0:
+        if k not in ('machine_retract', 'breakthrough', 'stock_extra_x', 'stock_extra_y',
+                     'star_rotation_deg') and v <= 0:
             raise ValueError(f'{k} must be positive')
     if abs(c['thickness'] - 3.175) > 1e-8:
         raise ValueError('This version supports 1/8 inch stock only')
@@ -83,27 +130,29 @@ def config(values=None):
         raise ValueError('Breakthrough must be between 0 and 1 mm')
     if c['clearance'] <= c['approach']:
         raise ValueError('Clearance must be above approach height')
-    for k in ('rpm4', 'rpm5', 'tool4', 'tool5', 'aluminum_passes'):
+    for k in ('rpm4', 'rpm5', 'tool4', 'tool5', 'aluminum_passes4',
+              'aluminum_passes5', 'rib_layout_version'):
         if int(c[k]) != c[k]:
             raise ValueError(f'{k} must be an integer')
     if c['tool4'] == c['tool5']:
         raise ValueError('Use distinct tool numbers for the two cutters')
-    if c['aluminum_passes'] > 50:
-        raise ValueError('Use at most 50 aluminum contour passes')
+    if c['aluminum_passes4'] > 50 or c['aluminum_passes5'] > 50:
+        raise ValueError('Use at most 50 aluminum contour passes per cutter')
+    if not 1 <= c['lightening_target_reduction'] <= 90:
+        raise ValueError('Lightening target reduction must be between 1 and 90 percent')
+    if not 2 <= c['bearing_spoke_count'] <= 8 or int(c['bearing_spoke_count']) != c['bearing_spoke_count']:
+        raise ValueError('Protected-hole spoke count must be an integer from 2 through 8')
+    if not 0 <= c['star_rotation_deg'] < 72:
+        raise ValueError('Star rotation must be at least 0 and less than 72 degrees')
     if c['lightening_enabled'] and c['material'] == 'aluminum':
-        if c['lightening_pattern']=='custom_ribs':
-            if c['lightening_corner_radius'] < 2.55:
-                raise ValueError('Rib mode corner radius must be at least 2.55 mm to support both cutters')
-            return c
-        if c['lightening_diameter'] <= max(5.0, contour_tool(c, c['lightening_diameter']) + .02):
-            raise ValueError('Lightening diameter must exceed 5 mm and fit the selected contour cutter')
-        if c['lightening_pattern'] != 'circle':
-            wire = lightening_shape(c)
-            tool = contour_tool(c, contour_size(wire))
-            if c['lightening_corner_radius'] < tool/2 + .05:
-                raise ValueError(f'Lightening corner radius must be at least {tool/2 + .05:g} mm for the {tool} mm cutter')
-            if contour_size(wire) <= tool + .02:
-                raise ValueError('Lightening opening is too small for its contour cutter')
+        if c['lightening_corner_radius'] < 2.55:
+            raise ValueError('Rib mode corner radius must be at least 2.55 mm to support both cutters')
+        if c['lightening_max_span'] <= c['lightening_rib']+5:
+            raise ValueError('Maximum opening span must exceed rib width by more than 5 mm')
+        if not c['lightening_rib']+5 < c['lightening_near_hole_span'] <= c['lightening_max_span']:
+            raise ValueError('Near-hole span must exceed rib width by 5 mm and not exceed maximum span')
+        if not 5 <= c['lightening_min_angle'] <= 60:
+            raise ValueError('Minimum mesh angle must be between 5 and 60 degrees')
     return c
 
 
@@ -229,134 +278,20 @@ def load_model(path, c):
                        part_x=b.xlen, part_y=b.ylen)
 
 
-def lightening_shape(c):
-    """Opening size is circle diameter or the polygon's unrounded circumdiameter."""
-    radius = c['lightening_diameter']/2
-    pattern = c['lightening_pattern']
-    if pattern == 'circle':
-        return cq.Wire.makeCircle(radius, cq.Vector(0,0,0), cq.Vector(0,0,1))
-    sides = 3 if pattern == 'rounded_triangle' else 6
-    angle = math.pi/2 if sides == 3 else 0
-    inradius = radius*math.cos(math.pi/sides)
-    corner = c['lightening_corner_radius']
-    if corner >= inradius - .05:
-        raise ValueError(f'Lightening corner radius must be below {inradius-.05:g} mm for this opening size')
-    vertices = [cq.Vector(radius*math.cos(angle+i*2*math.pi/sides),
-                          radius*math.sin(angle+i*2*math.pi/sides),0) for i in range(sides)]
-    face = cq.Face.makeFromWires(cq.Wire.makePolygon(vertices, close=True))
-    rounded = face.fillet2D(corner, face.Vertices()).outerWire()
-    if not rounded.isValid() or not rounded.IsClosed():
-        raise ValueError('Cannot construct rounded lightening opening with these dimensions')
-    return rounded
-
-
-def lightening_layout(c, bounds, template):
-    """Centered circle grid, alternating triangles, or staggered hexagonal cells."""
-    diameter, rib, border = c['lightening_diameter'], c['lightening_rib'], c['lightening_border']
-    width, height = bounds.xlen-2*border, bounds.ylen-2*border
-    if width <= 0 or height <= 0:
-        return []
-    pattern = c['lightening_pattern']
-    if pattern == 'circle':
-        px = py = diameter+rib
-        nx = max(0, math.floor((width-diameter)/px)+1)
-        ny = max(0, math.floor((height-diameter)/py)+1)
-    else:
-        # Tessellate sharp polygons expanded by half a rib on each side.
-        # Rounding only reduces their occupied area; exact gaps are checked below.
-        cell_radius = diameter/2 + (rib if pattern=='rounded_triangle' else rib/math.sqrt(3))
-        px, py = ((math.sqrt(3)*cell_radius/2, 1.5*cell_radius) if pattern=='rounded_triangle'
-                  else (1.5*cell_radius, math.sqrt(3)*cell_radius))
-        nx, ny = math.floor(width/px)+1, math.floor(height/py)+1
-    if nx*ny > 1000:
-        raise ValueError('Lightening grid exceeds 1000 candidate openings per part; increase diameter or rib width')
-    if not nx or not ny:
-        return []
-    candidates = []
-    for row in range(ny):
-        for column in range(nx):
-            wire = template
-            x, y = column*px, row*py
-            if pattern == 'rounded_triangle' and column%2:
-                wire = wire.rotate((0,0,0),(0,0,1),180)
-                y += cell_radius/2
-            elif pattern == 'rounded_hexagon' and column%2:
-                y += py/2
-            candidates.append(wire.translate((x,y,0)))
-    boxes = [w.BoundingBox() for w in candidates]
-    dx = (bounds.xmin+bounds.xmax-min(b.xmin for b in boxes)-max(b.xmax for b in boxes))/2
-    dy = (bounds.ymin+bounds.ymax-min(b.ymin for b in boxes)-max(b.ymax for b in boxes))/2
-    return [w.translate((dx,dy,0)) for w in candidates]
-
-
-def lightening_openings(n, solid, face, openings, c):
-    """Fit openings while retaining actual edge/feature and inter-opening gaps.
-
-    This checks geometry and connectedness only, not structural strength.
-    Existing CAD openings and diameter overrides are both protected.
-    """
-    if not c['lightening_enabled'] or c['material'] != 'aluminum':
-        return [], 0.0
-    diameter = c['lightening_diameter']
-    pattern = c['lightening_pattern']
-    template = lightening_shape(c)
-    size = contour_size(template)
-    tool = contour_tool(c, size)
-    border = c['lightening_border']
-    bounds = face.BoundingBox()
-    cad_holes = [(w, w.BoundingBox()) for w in face.innerWires()]
-    target_holes = [(s, s.BoundingBox()) for _, s in openings]
-    def nearby(a, b, gap):
-        dx = max(a.xmin-b.xmax, b.xmin-a.xmax, 0)
-        dy = max(a.ymin-b.ymax, b.ymin-a.ymax, 0)
-        return math.hypot(dx,dy) < gap
-    result = []
-    cuts = []
-    for wire in lightening_layout(c, bounds, template):
-        box = wire.BoundingBox()
-        removed = cq.Solid.extrudeLinear(wire, [], cq.Vector(0,0,-c['thickness']))
-        if removed.cut(solid).Volume() > .0001:
-            continue
-        if wire.distance(face.outerWire()) < border - 1e-6:
-            continue
-        # Include the CAD boundaries even when an override makes a hole smaller.
-        gap = c['lightening_hole_clearance'] - 1e-6
-        if any(nearby(box,b,gap) and wire.distance(w) < gap for w,b in cad_holes):
-            continue
-        if any(nearby(box,b,gap) and removed.distance(opening) < gap for opening,b in target_holes):
-            continue
-        if any(nearby(box,s.BoundingBox(),c['lightening_rib']) and
-               removed.distance(s) < c['lightening_rib']-1e-6 for s in cuts):
-            continue
-        cuts.append(removed)
-        feature = dict(id=f'P{n}-L{len(result)+1}', part=n, tool=tool, size=size,
-                       generated=True, pattern=pattern, opening_size=diameter,
-                       corner_radius=c['lightening_corner_radius'] if pattern!='circle' else None)
-        if pattern == 'circle':
-            center,_ = circle_info(wire)
-            feature.update(nominal=diameter, target=diameter, center=[center.x,center.y],
-                           radius=(diameter-tool)/2, kind='inner_circle')
-        else:
-            points = wire_points(offset(wire,tool/2,False))
-            if signed_area(points)<0:
-                points.reverse()
-            feature.update(nominal=None, target=None, points=points,
-                           boundary=wire_points(wire), kind='inner_contour')
-        result.append(feature)
-    if cuts:
-        remaining = solid.cut(cq.Compound.makeCompound(cuts + [s for _,s in openings]))
-        if not remaining.isValid() or len(remaining.Solids()) != 1:
-            raise ValueError(f'Part {n}: proposed lightening does not leave one valid connected plate; increase clearances')
-    return result, sum(s.Volume() for s in cuts)
-
-
 def build_plan(path, settings=None):
     c = config(settings)
     parts, stock = load_model(path, c)
     from rib_geometry import anchors_for_parts, rib_openings, validate_connections
     rib_anchors = anchors_for_parts(parts)
-    if c['lightening_enabled'] and c['material']=='aluminum' and c['lightening_pattern']=='custom_ribs':
-        validate_connections(c['rib_connections'],rib_anchors)
+    known_strong={a['id'] for a in rib_anchors if a.get('strong_candidate')}
+    unknown_strong=set(c['strong_hole_ids'])-known_strong
+    if unknown_strong:
+        raise ValueError(f'Unknown or non-4 mm structural hole: {sorted(unknown_strong)[0]}')
+    for anchor in rib_anchors:
+        anchor['strong']=anchor['id'] in c['strong_hole_ids']
+    if c['lightening_enabled'] and c['material']=='aluminum':
+        if c['rib_layout_mode']=='manual':
+            validate_connections(c['rib_connections'],rib_anchors)
     features = []
     outlines = []
     outer_paths = []
@@ -364,7 +299,20 @@ def build_plan(path, settings=None):
     inner_paths = []
     lightening = dict(enabled=c['lightening_enabled'] and c['material']=='aluminum',
                       count=0, removed_volume_mm3=0.0, original_volume_mm3=0.0, parts=[],
-                      skipped_regions=0, rib_lines=[])
+                      skipped_regions=0, rib_lines=[], web_edges=[], web_nodes=[],
+                      max_span_mm=0.0, minimum_angle_deg=None,
+                      all_bosses_redundant=True,initial_edge_count=0,final_edge_count=0,
+                      pruned_edge_count=0,eligible_edge_count=0,minimum_boss_edge_connectivity=2,
+                      triangle_cells=0,quad_cells=0,irregular_cells=0,
+                      machinable_area_mm2=0.0,pruning_local_optimal=True,
+                      target_reduction_percent=c['lightening_target_reduction'],
+                      bearing_spoke_target=c['bearing_spoke_count'],
+                      minimum_bearing_spokes=c['bearing_spoke_count'],
+                      bearing_spoke_shortfalls=[],
+                      minimum_star_spokes=c['bearing_spoke_count'],
+                      star_spoke_shortfalls=[],star_spoke_counts=[],
+                      star_spoke_deviations=[],ordinary_holes=0,
+                      ordinary_carrier_edges=0,skip_reasons={})
     for n, solid, face in parts:
         opening_solids = []
         blank = cq.Solid.extrudeLinear(face.outerWire(), [], cq.Vector(0,0,-c['thickness']))
@@ -425,19 +373,70 @@ def build_plan(path, settings=None):
                     continue
                 if opening.distance(other) < 0.0001:
                     raise ValueError(f'{ident} and {other_id}: target openings touch or overlap')
-        if lightening['enabled'] and c['lightening_pattern']=='custom_ribs':
+        if lightening['enabled']:
             added, volume, rib_info = rib_openings(n,solid,face,opening_solids,rib_anchors,c)
             lightening['skipped_regions'] += rib_info['skipped_regions']
+            for reason,count in rib_info.get('skip_reasons',{}).items():
+                lightening['skip_reasons'][reason]=lightening['skip_reasons'].get(reason,0)+count
             lightening['rib_lines'].extend(rib_info['lines'])
+            lightening['web_edges'].extend(rib_info['web_edges'])
+            lightening['web_nodes'].extend(rib_info['web_nodes'])
+            metrics=rib_info['web_metrics']
+            lightening['max_span_mm']=max(lightening['max_span_mm'],metrics['max_span_mm'])
+            angle=metrics['minimum_angle_deg']
+            if angle is not None:
+                lightening['minimum_angle_deg']=(angle if lightening['minimum_angle_deg'] is None
+                                                  else min(lightening['minimum_angle_deg'],angle))
+            if metrics['all_bosses_redundant'] is False:
+                lightening['all_bosses_redundant']=False
+            for key in ('initial_edge_count','final_edge_count','pruned_edge_count','eligible_edge_count',
+                        'triangle_cells','quad_cells','irregular_cells'):
+                lightening[key]+=metrics.get(key,0)
+            lightening['machinable_area_mm2']+=metrics.get('machinable_area_mm2',0.0)
+            lightening['minimum_boss_edge_connectivity']=min(
+                lightening['minimum_boss_edge_connectivity'],
+                metrics.get('minimum_boss_edge_connectivity',2))
+            lightening['minimum_bearing_spokes']=min(
+                lightening['minimum_bearing_spokes'],
+                metrics.get('minimum_bearing_spokes',c['bearing_spoke_count']))
+            lightening['bearing_spoke_shortfalls'].extend(metrics.get('bearing_spoke_shortfalls',[]))
+            lightening['minimum_star_spokes']=min(
+                lightening['minimum_star_spokes'],
+                metrics.get('minimum_star_spokes',c['bearing_spoke_count']))
+            lightening['star_spoke_shortfalls'].extend(metrics.get('star_spoke_shortfalls',[]))
+            lightening['star_spoke_counts'].extend(metrics.get('star_spoke_counts',[]))
+            lightening['star_spoke_deviations'].extend(metrics.get('star_spoke_deviations',[]))
+            lightening['ordinary_holes']+=metrics.get('ordinary_holes',0)
+            lightening['ordinary_carrier_edges']+=metrics.get('ordinary_carrier_edges',0)
+            lightening['pruning_local_optimal'] &= metrics.get('pruning_local_optimal',True)
         else:
-            added, volume = lightening_openings(n, solid, face, opening_solids, c)
+            added, volume = [], 0.0
         features.extend(added)
         inner_paths.extend(added)
         lightening['count'] += len(added)
         lightening['removed_volume_mm3'] += volume
         lightening['original_volume_mm3'] += solid.Volume()
-        lightening['parts'].append(dict(part=n, count=len(added), removed_volume_mm3=volume))
+        lightening['parts'].append(dict(part=n,count=len(added),removed_volume_mm3=volume,
+                                        max_span_mm=(rib_info['web_metrics']['max_span_mm']
+                                                     if lightening['enabled'] else 0)))
     lightening['reduction_percent'] = 100*lightening['removed_volume_mm3']/lightening['original_volume_mm3']
+    lightening['target_reached'] = lightening['reduction_percent']+1e-6 >= c['lightening_target_reduction']
+    lightening['target_shortfall_percent'] = max(
+        0.0,c['lightening_target_reduction']-lightening['reduction_percent'])
+    if lightening['enabled']:
+        c['web_edges']=lightening['web_edges']
+        generated=[feature for feature in inner_paths if feature.get('generated')]
+        spans=sorted(feature['span'] for feature in generated)
+        lightening['median_span_mm']=spans[len(spans)//2] if spans else 0.0
+        lightening['p95_span_mm']=(spans[min(len(spans)-1,math.ceil(len(spans)*.95)-1)]
+                                   if spans else 0.0)
+        fingerprint=json.dumps(dict(edges=[edge['points'] for edge in lightening['web_edges']],
+                                    cells=[(feature['boundary'],feature['adaptive_span_mm'],feature['cell_kind'])
+                                           for feature in generated]),
+                               sort_keys=True,separators=(',',':'))
+        lightening['design_hash']=hashlib.sha256(fingerprint.encode()).hexdigest()[:16]
+        lightening['maximum_span_utilization']=(lightening['max_span_mm']/c['lightening_max_span']
+                                                if c['lightening_max_span'] else 0.0)
     inner_paths.sort(key=lambda f: not f.get('generated', False))
     # Stable nearest-neighbor traversal reduces travel without changing operations.
     ordered = []
@@ -452,18 +451,23 @@ def build_plan(path, settings=None):
                 rib_anchors=rib_anchors,
                 notes=[
                     (f'Lightening enabled: {lightening["count"]} through-cut openings; estimated {lightening["reduction_percent"]:.1f}% reduction from CAD plate mass. '
-                     f'Pattern {c["lightening_pattern"]}; ribs {c["lightening_rib"]:g}, border {c["lightening_border"]:g}, feature clearance {c["lightening_hole_clearance"]:g} mm.'
+                     f'Target {c["lightening_target_reduction"]:g}% is {"reached" if lightening["target_reached"] else "not reached"} '
+                     f'(shortfall {lightening["target_shortfall_percent"]:.1f} points); '
+                     f'{"Balanced mixed-cell" if c["rib_layout_mode"]=="auto" else "Manual"} retained-rib layout; '
+                     f'maximum finished opening span {lightening["max_span_mm"]:.1f}/{c["lightening_max_span"]:g} mm; '
+                     f'ribs {c["lightening_rib"]:g}, border {c["lightening_border"]:g}, feature clearance {c["lightening_hole_clearance"]:g} mm.'
                      if lightening['enabled'] else 'Automatic lightening is off (aluminum only).'),
                     *(['Review every generated opening: borders, ribs and connectedness do not establish structural strength. '
                        'Bearing housings, fastener heads and load paths may need wider protected areas. '
                        'Generated openings are full-depth contours that leave loose slugs; retain or remove them safely.'] if lightening['enabled'] else []),
-                    *([f'Rib mode: retain {c["lightening_rib"]:g} mm ribs, {c["lightening_hole_clearance"]:g} mm around screw/general holes and {c["lightening_bearing_clearance"]:g} mm around recognized bearing holes. '
+                    *([f'Retained ribs: keep {c["lightening_rib"]:g} mm ribs, {c["lightening_hole_clearance"]:g} mm around user-selected structural 4 mm holes and {c["lightening_bearing_clearance"]:g} mm around recognized bearing holes. '
                        f'{lightening["skipped_regions"]} regions were kept solid because they enclose an unconnected island, are too small, or cannot be machined reliably. '
-                       'Connect hole rings to each other and to the border, then regenerate. Suggested ribs are geometric starting points, not load analysis.']
-                      if lightening['enabled'] and c['lightening_pattern']=='custom_ribs' else []),
+                       'The span and redundant-attachment checks are geometric safeguards, not load analysis; review and edit the web before machining.']
+                      if lightening['enabled'] else []),
                     ('Wood: enter at final depth, then cut each contour once at constant Z.'
                      if c['material'] == 'wood' else
-                     f'Aluminum: contours use {c["aluminum_passes"]} depth passes with ramp entry and finishing laps.'),
+                    f'Aluminum: 4 mm contours use {c["aluminum_passes4"]} depth passes and '
+                    f'5 mm contours use {c["aluminum_passes5"]} with ramp entry and finishing laps.'),
                     'Round holes up to nominal 5 mm use bores with the 4 mm cutter; all other cuts use 2D contours.',
                     'Wood uses 4 mm for every cut. Aluminum contours below 18 mm use 4 mm; 18 mm and larger use 5 mm.',
                     'Contour size is nominal diameter for circles, otherwise the smaller XY bounding dimension.',
@@ -536,7 +540,8 @@ class Program:
         if f['kind'] == 'bore':
             levels = [depth]
         else:
-            passes = int(self.c['aluminum_passes']) if self.c['material'] == 'aluminum' else 1
+            passes = (int(self.c[f'aluminum_passes{f["tool"]}'])
+                      if self.c['material'] == 'aluminum' else 1)
             levels = [depth * (i+1)/passes for i in range(passes)]
         previous = 0
         for level in levels:
@@ -558,7 +563,7 @@ class Program:
     def contour(self, f, feed):
         points = f['points']
         if f.get('generated'):
-            self.add(f'({f["id"]} LIGHTENING THROUGH CUT {f["pattern"].upper()} SIZE {fmt(f["opening_size"])} CORNER R{fmt(f["corner_radius"])} MM)')
+            self.add(f'({f["id"]} AUTOMATIC RIB LIGHTENING THROUGH CUT SIZE {fmt(f["opening_size"])} CORNER R{fmt(f["corner_radius"])} MM)')
         self.add(f'(PART {f["part"]} {f["kind"].upper()})')
         self.start(points[0])
         lengths = [math.dist(a,b) for a,b in zip(points, points[1:])]
@@ -571,7 +576,8 @@ class Program:
                 self.add(f'G1 X{fmt(point[0])} Y{fmt(point[1])} F{fmt(feed)}')
             self.add(f'G0 Z{fmt(self.c["clearance"])}')
             return
-        passes = int(self.c['aluminum_passes']) if self.c['material'] == 'aluminum' else 1
+        passes = (int(self.c[f'aluminum_passes{f["tool"]}'])
+                  if self.c['material'] == 'aluminum' else 1)
         for i in range(passes):
             previous = depth*i/passes
             stepdown = depth/passes

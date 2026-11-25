@@ -7,7 +7,7 @@ A local STEP-to-G-code generator for flat, 1/8-inch plates, with wood and alumin
 Double-click `start.command`, or run:
 
 ```sh
-cd /Users/rkothakota/Documents/ChatGPT/Random/plate-cam
+cd /Users/rkothakota/Documents/ChatGPT/CNC
 ../.venv/bin/python app.py
 ```
 
@@ -56,48 +56,33 @@ Bore feed and contour feeds are independently editable in mm/min. Selecting alum
 
 The 4 mm spindle speed for screw holes was user-confirmed. The bore feed and wood 4 mm contour feed came from the Fusion sample. Aluminum contour defaults are the requested 300/600 mm/min. Other feeds and entries remain trial settings. The sample's F22000 vertical entry is not reused.
 
-## Optional aluminum lightening
+## Optional automatic rib lightening
 
-**Generate lightening openings** defaults off and is available only for aluminum. Choose **Circles**, **Rounded triangles**, or **Rounded hexagons**. Circles use a centered grid, triangles alternate orientation in a triangular lattice, and hexagons use staggered columns. All patterns produce full-thickness openings for each plate. This removes entire slugs, leaving borders and ribs; it does not mill shallow pockets. The original STEP is unchanged.
+**Generate balanced mixed-cell web** defaults off and is available only for aluminum. Recognized 14/14.3 mm bearing holes receive a 4 mm finished protected ring and exactly five designated star spokes wherever geometry permits. After the first preview, click highlighted 4/4.1 mm holes to mark only wheel/load attachments as structural; selected holes receive the same five-spoke 4 mm boss. Ordinary interior holes are preserved on one 6 mm carrier rib and border holes remain in the frame. Star rotation is adjustable from 0° through less than 72°. Pocket contours are offset for the selected 4 or 5 mm cutter, so the protection value measures finished material from the hole boundary to the milled pocket boundary—not to the tool centerline.
 
-Adjust opening size (default 25 mm), polygon corner radius (3 mm), rib width between grid openings (10 mm), edge border (10 mm), and clearance from existing holes and cuts (10 mm). These are geometric starting values, **not structurally validated dimensions**. Existing CAD openings and their diameter overrides are both protected, including bearing and screw holes. Candidates crossing a concave boundary, violating clearances, or leaving a disconnected plate are excluded or rejected. Placement uses a regular pattern, not maximum-weight optimization; some available space will remain unused. No structural analysis or knowledge of loads, screw-head diameters, or bearing housing sizes is inferred. Increase protection or disable lightening where load paths require it.
+The optimizer targets 60% plate-mass removal by default and reports the achieved percentage and shortfall instead of weakening required geometry to force the target. It starts from a deterministic web, preserves bearing spokes and ordinary-hole carrier ribs, and removes other internal edges to form larger mixed-shape openings. Default broad/near-bearing spans are 80/60 mm, the edge frame is 6 mm, and retained ribs are 6 mm. Every protected boss cluster also requires two edge-disjoint paths to the frame. Cells are rounded, cutter-eroded, sweep-checked and validated against the exact STEP solid.
 
-The preview marks full generated openings with yellow outlines and shows their count and estimated percentage reduction in plate weight, based on removed volume relative to the input CAD solid volume. Cutter-center paths retain their tool colors. Generated openings are labeled separately in the operation table and G-code. If no openings fit, the summary reports zero and the original cuts remain available. Changing lightening settings invalidates downloads until regeneration. Disabling the option removes generated openings from the next export; wood never gets generated openings, even if the saved setting is enabled.
+This is **geometric automation, not structural analysis**. It does not calculate stiffness, fatigue, buckling, fastener loads, or required bearing support. Review every proposed rib, increase widths or clearances where needed, and inspect the actual NGC before machining. Through-cuts create loose slugs that must be retained or removed safely.
 
-Lightening uses 2D contours and the existing aluminum depth passes, extra-depth option and contour feeds. Circles below 18 mm diameter use the 4 mm cutter; 18 mm and larger use 5 mm. Polygon cutter selection uses the smaller **actual rounded XY bound** by the same 18 mm rule. A 25 mm opening with R3 corners currently uses 4 mm for a triangle and 5 mm for a hexagon. Rounded polygon paths use the existing 0.015 mm chord tolerance. Each cutter file runs bores and the screw-installation pause first (if present), then generated openings, existing inner contours, and finally outside cuts. Run 4 mm before 5 mm and secure every part. Through-cut slugs can become loose; arrange retention/removal and review the actual NGC in the viewer before machining.
+After generation, click two purple junction handles to add a retained edge or click an edge to remove it. Any edit switches the recipe to manual mode. Manual layouts must still pass span, clearance, and connected-solid checks before export. **Regenerate automatic web** discards manual edges and rebuilds the deterministic mesh.
 
-Opening size means circle diameter, or the diameter through the **sharp polygon vertices before rounding**; it is not across-flats size. Corner radius is disabled for circles. A polygon radius must be at least the selected cutter radius plus 0.05 mm and less than its unrounded inradius minus 0.05 mm. Invalid combinations report an error rather than silently changing the shape. Minimum rib width is also checked geometrically between accepted openings. Removed-volume estimates use the actual rounded geometry.
+Key settings are removal target, bearing connection count, rib width, broad-area and near-bearing span limits, mesh-angle target, edge border, selected-hole/bearing protection, corner radius and minimum area. Version 4 recipes persist `strong_hole_ids`; manual recipes also store explicit `web_edges`. Automatic recipes store parameters and regenerate the optimized web. Legacy pattern recipes migrate to automatic mode, while saved `custom_ribs` connections remain manual constraints.
 
-JSON recipe example: `{"material":"aluminum","lightening_enabled":true,"lightening_pattern":"rounded_hexagon","lightening_diameter":25,"lightening_corner_radius":3,"lightening_rib":10,"lightening_border":10,"lightening_hole_clearance":10}`. Supported pattern values are `circle` (the default for older recipes), `rounded_triangle`, `rounded_hexagon`, and `custom_ribs` (see below). Dimensions are millimeters. Diameter must exceed 5 mm; all spacing values must be positive. To bound generation cost, grids over 1,000 candidate openings per part are rejected. `setup.json` includes per-part counts, removed volume and the overall percentage estimate. Geometry, connectedness, tool routing and G-code regressions are in `test_lightening.py`. Run `node test_lightening_browser.mjs` with the app on port 8765 and headless Chrome on port 9228 (`--disable-extensions`) to check all three patterns, corner-radius validation, the toggle, preview, estimate, wood exclusion and restoration of original paths. To create a standalone sample preview, run:
+Generated openings use the normal aluminum contour passes, feeds, cutter-selection rule and optional extra depth. `setup.json` records initial/final/pruned edge counts, cell-family distribution, adaptive spans, redundancy, design hash, removed volume and estimated mass reduction.
+
+An experimental single-feature Onshape port is available in
+[`onshape/`](onshape/README.md). It generates guide curves, accepts selected
+load-bearing hole faces and upstream sketch edges for extra ribs, and can
+subtract the resulting pockets directly in a Part Studio. FeatureScript creates
+model geometry only; Onshape CAM remains responsible for toolpaths and G-code.
+
+Install dependencies with `python -m pip install -r requirements.txt`, then run `python -m unittest -v`. Browser regressions are `test_lightening_browser.mjs` and `test_ribs_browser.mjs`. Export the supplied automatic example with:
 
 ```sh
-../.venv/bin/python app.py examples/TopPlate.step --out output/lightening --settings examples/aluminum-lightening.json
+python app.py examples/TopPlate.step --out output/ribs --settings examples/aluminum-ribs.json
 ```
 
-The example recipes `examples/aluminum-rounded-triangle.json` and `examples/aluminum-rounded-hexagon.json` select the polygon patterns. Export with either recipe to its own output folder using the same command.
-
-Open `output/lightening/preview.html` for the proposed layout and `output/lightening/viewer.html` for the actual G-code.
-
-## Hole-connected ribs
-
-Choose **Aluminum → Generate lightening openings → Hole-connected ribs**. This mode removes the spaces between retained hole rings, a plate-edge border, and straight ribs you define. It keeps full stock thickness in the ribs; generated openings are through-cuts. Circular, triangular and hexagonal patterns remain available.
-
-1. Load a STEP and generate a preview once. Purple handles mark existing circular hole centers, including large round cutouts.
-2. Click two handles on the same plate to connect them. Purple lines and translucent bands mark the material retained as a rib. Click a line or its **Remove** button to delete that connection. **Cancel selection** cancels the first endpoint; **Clear ribs** removes all connections.
-3. To connect a hole ring to the outer frame, select its handle and click **Connect to border**. The endpoint is the nearest point on the sampled outside boundary.
-4. **Suggest ribs** replaces the current connections with a geometric starting network: a minimum-length spanning tree, up to two nearest-neighbor links per hole, and one link to the border per plate. Review and edit it for your actual load paths. Suggestions do not perform structural optimization.
-5. Set rib width, edge border, screw/general-hole protection (**Around holes**), and separate **Bearing protection**. Bearing protection applies to recognized nominal Ø14/14.3 holes. All other existing openings, including noncircular cuts, receive the general protection. Protection is measured outward from the larger of CAD and overridden hole boundaries.
-6. Regenerate to calculate the openings and G-code. Yellow boundaries show proposed removal; purple connections show retained material. Download links are removed after edits until regeneration.
-
-Opening size is unused in this mode. **Corner radius** (minimum 2.55 mm) rounds removal regions to support both cutters. **Min opening area** (default 50 mm²) suppresses small cutouts. The planner retains regions surrounding unconnected islands, filters regions that cannot fit one continuous cutter path, checks actual CAD boundaries and clearances, and rejects disconnected final plates. It reports how many regions remained solid. Connect isolated rings to the frame or to a ring already joined to it and regenerate. Noncircular protected islands cannot be selected as endpoints; retain those regions or connect an existing circular-hole rib through them.
-
-The pattern checks geometric clearance and connectedness, **not stiffness, fatigue, buckling or strength**. Ribs may pass across pre-existing openings; those openings remain holes, so inspect the retained framework. Wider bearing supports, fastener-head clearances and additional connections may be needed. Slugs need retention/removal just as in the other through-cut modes.
-
-Use **Download rib recipe JSON** to save your settings and connections, and **Load rib recipe** after selecting the same STEP to restore them. Imported recipes must be regenerated to validate references and create new toolpaths. Connections are also saved in command-line `setup.json` as `rib_connections`, for example `[["P1-H1","P1-H2"],["P1-H1","P1-EDGE"]]`. IDs refer to the original STEP holes in the transformed layout; `P1-EDGE` connects to the nearest edge from the other endpoint. Coordinates follow stock allowances automatically. Loading another STEP in the browser clears connections; recheck IDs before applying a JSON recipe to another model. `lightening_bearing_clearance` defaults to 10 mm; `lightening_min_area` defaults to 50 mm². Wood ignores rib lightening, and disabling lightening restores the original machining paths. Editing remains available while the preview is stale so connections can be drawn in sequence; regenerate before trusting the removal boundaries.
-
-Install updated dependencies with `python -m pip install -r requirements.txt` in your environment; rib geometry uses Shapely 2.1.2 in addition to CadQuery. Run `python -m unittest -v` for geometry and G-code checks. `node test_ribs_browser.mjs` uses the app on port 8765 and headless Chrome with `--disable-extensions --remote-debugging-port=9229` to check drawing, removal, suggestions, border links, persistence, wood exclusion, and actual NGC output. The sample recipe `examples/aluminum-ribs.json` contains a suggested network for the supplied `TopPlate.step` only; it is an editable example, not an approved structural design. Export a standalone preview with `python app.py examples/TopPlate.step --out output/ribs --settings examples/aluminum-ribs.json`.
-
-Limits: 300 connections per recipe, 150 holes for automatic suggestions, and 200 raw candidate regions per plate.
+Limits: 2,000 saved web edges and 600 raw candidate regions per plate.
 
 ## Stock, zero and workholding
 
@@ -145,7 +130,7 @@ Blind pockets, countersinks, side holes, chamfers, spline edges, wrong thickness
 node --test test_ngc.cjs
 ```
 
-Export writes one program per used cutter, `setup.json`, and standalone `preview.html` and `viewer.html`. Override settings with a JSON object and `--settings`. For example, `{"material":"aluminum","aluminum_passes":3,"extra_depth_enabled":false}` uses three contour depth passes and no spoilboard allowance. Feed recipe keys are `bore_feed4`, `contour_feed4`, and `contour_feed5`, all in mm/min. Defaults depend on material unless explicitly overridden. Legacy `feed4` recipes set both 4 mm feeds and `feed5` sets the 5 mm contour feed; explicit new keys take precedence. Regeneration replaces outputs for that job.
+Export writes one program per used cutter, `setup.json`, and standalone `preview.html` and `viewer.html`. Override settings with a JSON object and `--settings`. For example, `{"material":"aluminum","aluminum_passes4":3,"aluminum_passes5":2,"extra_depth_enabled":false}` uses three 4 mm contour passes, two 5 mm contour passes, and no spoilboard allowance. Feed recipe keys are `bore_feed4`, `contour_feed4`, and `contour_feed5`, all in mm/min. Defaults depend on material unless explicitly overridden. Legacy `aluminum_passes` recipes apply that count to both cutters; legacy `feed4` recipes set both 4 mm feeds and `feed5` sets the 5 mm contour feed. Explicit new keys take precedence. Regeneration replaces outputs for that job.
 
 ## Fresh checkout setup
 

@@ -21,8 +21,10 @@ const generate=async()=>{await ev('document.getElementById("build").click()');aw
 try{
  await call('Runtime.enable');await call('Page.enable');await call('Page.bringToFront');await call('Emulation.setDeviceMetricsOverride',{width:1500,height:1700,deviceScaleFactor:1,mobile:false});await call('Page.navigate',{url:base});await wait('!!document.getElementById("stock_extra_x")');
  check(await ev('document.getElementById("stock_extra_x").value==="0.5"&&document.getElementById("stock_extra_y").value==="0.5"'),'Defaults must be half a total inch per axis');
+ check(await ev('document.getElementById("material").value===""'),'Material must not have a default selection');
+ await ev('document.getElementById("build").click()');check(await ev('document.getElementById("status").textContent.includes("Select a material")'),'Generation did not require a material');
  const {root:doc}=await call('DOM.getDocument'),{nodeId}=await call('DOM.querySelector',{nodeId:doc.nodeId,selector:'#file'});
- await call('DOM.setFileInputFiles',{nodeId,files:[path.join(root,'examples/TopPlate.step')]});await ev('document.getElementById("file").dispatchEvent(new Event("change"))');
+ await call('DOM.setFileInputFiles',{nodeId,files:[path.join(root,'examples/TopPlate.step')]});await ev('document.getElementById("file").dispatchEvent(new Event("change"));document.getElementById("material").value="wood";document.getElementById("material").dispatchEvent(new Event("change"))');
  let r=await generate();near(r.plan.stock.x,252.7);near(r.plan.stock.y,303.75);
  await ev('document.getElementById("stock_extra_x").value="0.5";document.getElementById("stock_extra_y").value="0.25";document.getElementById("stock_extra_x").dispatchEvent(new Event("input"))');
  check(await ev('document.querySelectorAll("#exports a[download]").length===0'),'Stale downloads retained');
@@ -42,6 +44,7 @@ try{
  near(await ev('Number(document.getElementById("bearing_diameter").value)'),14.3);
  await ev('document.getElementById("material").value="aluminum";document.getElementById("material").dispatchEvent(new Event("change"))');
  check(await ev('document.getElementById("contour_feed4").value==="300"&&document.getElementById("contour_feed5").value==="600"'),'Aluminum contour defaults incorrect');
+ check(await ev('!document.getElementById("aluminumPasses").hidden&&document.getElementById("aluminum_passes4").value==="3"&&document.getElementById("aluminum_passes5").value==="2"'),'Aluminum pass controls or defaults incorrect');
  r=await generate();near(r.plan.settings.bore_feed4,1524);near(r.plan.settings.contour_feed4,300);near(r.plan.settings.contour_feed5,600);
  const feedScreenshot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});fs.writeFileSync(path.join(root,'output/feed-controls-preview.png'),Buffer.from(feedScreenshot.data,'base64'));
  let four=Object.entries(r.files).find(([name])=>name.includes('_4mm_'))[1];

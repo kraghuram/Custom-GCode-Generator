@@ -1,216 +1,187 @@
-"""Geometric and G-code checks for optional aluminum lightening."""
-import math
+"""Integration checks for automatic retained-rib lightening."""
 from pathlib import Path
 import tempfile
 import unittest
-
 import cadquery as cq
-from cam import build_plan, config, generate, load_model, lightening_shape, contour_size, contour_tool, area, signed_area
+from shapely.geometry import LineString,Point,Polygon
+from cam import build_plan, config, generate
 from test_cam import validate_program
 
 
 class LighteningTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.folder = tempfile.TemporaryDirectory()
-        cls.path = Path(cls.folder.name)/'plate.step'
-        plate = cq.Workplane('XY').rect(120,160).extrude(3.175)
-        plate = plate.faces('>Z').workplane().pushPoints([(-40,-55),(40,55)]).circle(2).cutThruAll()
-        plate = plate.faces('>Z').workplane(centerOption='CenterOfBoundBox').circle(7).cutThruAll()
-        # Side notch exercises containment and distances on a concave outer wire.
-        notch = cq.Workplane('XY').center(57,0).rect(14,30).extrude(3.175)
+        cls.folder=tempfile.TemporaryDirectory()
+        cls.path=Path(cls.folder.name)/'plate.step'
+        plate=cq.Workplane('XY').rect(120,160).extrude(3.175)
+        plate=plate.faces('>Z').workplane().pushPoints([(-40,-55),(40,55)]).circle(2).cutThruAll()
+        plate=plate.faces('>Z').workplane(centerOption='CenterOfBoundBox').circle(7).cutThruAll()
+        plate=plate.faces('>Z').workplane().center(0,35).rect(18,8).cutThruAll()
+        notch=cq.Workplane('XY').center(57,0).rect(14,30).extrude(3.175)
         cq.exporters.export(plate.cut(notch).val(),str(cls.path))
-        cls.settings = config({'material':'aluminum','lightening_enabled':True,'screw_diameter':8})
-        cls.plan = build_plan(cls.path,cls.settings)
+        cls.settings=dict(material='aluminum',lightening_enabled=True,screw_diameter=8)
+        cls.plan=build_plan(cls.path,cls.settings)
 
     @classmethod
     def tearDownClass(cls):
         cls.folder.cleanup()
 
-    def test_default_off_and_wood_never_generates_lightening(self):
+    def test_default_off_and_wood_never_generates(self):
         for settings in ({},{'lightening_enabled':True},{'material':'aluminum'}):
-            p = build_plan(self.path,settings)
-            self.assertFalse(p['lightening']['enabled'])
-            self.assertEqual(p['lightening']['count'],0)
-            self.assertFalse(any(f.get('generated') for f in p['features']))
+            plan=build_plan(self.path,settings)
+            self.assertFalse(plan['lightening']['enabled'])
+            self.assertFalse(any(f.get('generated') for f in plan['features']))
         self.assertEqual(generate(build_plan(self.path)),
                          generate(build_plan(self.path,{'lightening_enabled':False})))
 
-    def test_clearances_containment_connectedness_and_mass_estimate(self):
-        p = self.plan
-        c = self.settings
-        parts,_ = load_model(self.path,c)
-        _,solid,face = parts[0]
-        generated = [f for f in p['inner'] if f.get('generated')]
-        self.assertTrue(generated)
-        remaining = solid
-        cuts = []
-        for f in p['features']:
-            opening = cq.Solid.makeCylinder(f['target']/2,c['thickness'],
-                                           cq.Vector(*f['center'],-c['thickness']))
-            if not f.get('generated'):
-                remaining = remaining.cut(opening)
-                continue
-            wire = cq.Wire.makeCircle(f['target']/2,cq.Vector(*f['center'],0),cq.Vector(0,0,1))
-            self.assertLess(opening.cut(solid).Volume(),.0001)
-            self.assertGreaterEqual(wire.distance(face.outerWire()),c['lightening_border']-1e-6)
-            for existing in face.innerWires():
-                self.assertGreaterEqual(wire.distance(existing),c['lightening_hole_clearance']-1e-6)
-            for original in [f for f in p['features'] if not f.get('generated')]:
-                target = cq.Solid.makeCylinder(original['target']/2,c['thickness'],
-                                              cq.Vector(*original['center'],-c['thickness']))
-                self.assertGreaterEqual(opening.distance(target),c['lightening_hole_clearance']-1e-6)
-            for cut in cuts:
-                self.assertGreaterEqual(opening.distance(cut),c['lightening_rib']-1e-6)
-            self.assertEqual(f['tool'],5)
-            self.assertAlmostEqual(2*f['radius']+f['tool'],f['target'])
-            cuts.append(opening)
-        baseline = remaining.Volume()
-        for cut in cuts:
-            remaining = remaining.cut(cut)
-        self.assertTrue(remaining.isValid())
-        self.assertEqual(len(remaining.Solids()),1)
-        removed = baseline-remaining.Volume()
-        self.assertAlmostEqual(removed,p['lightening']['removed_volume_mm3'],places=4)
-        self.assertAlmostEqual(p['lightening']['reduction_percent'],100*removed/solid.Volume())
-        self.assertEqual(p['lightening']['count'],len(generated))
+    def test_legacy_patterns_migrate_to_automatic_ribs(self):
+        for pattern in ('circle','rounded_triangle','rounded_hexagon','auto_ribs'):
+            c=config({'lightening_pattern':pattern,'lightening_diameter':25})
+            self.assertEqual(c['rib_layout_mode'],'auto')
+            self.assertNotIn('lightening_pattern',c)
+            self.assertNotIn('lightening_diameter',c)
+        c=config({'lightening_pattern':'custom_ribs','rib_connections':[['P1-H1','P1-EDGE']]})
+        self.assertEqual(c['rib_layout_mode'],'manual')
+        with self.assertRaisesRegex(ValueError,'not recognized'):
+            config({'lightening_pattern':'grid'})
 
-    def test_gcode_depth_feeds_and_operation_order(self):
-        p = self.plan
-        files = generate(p)
-        for name,program in files.items():
-            validate_program(program,p['stock'],3.175,2 if '_4mm_' in name else 2.5)
-        five = next(v for k,v in files.items() if '_5mm_' in k)
-        self.assertEqual(five.count('LIGHTENING THROUGH CUT'),p['lightening']['count'])
-        self.assertLess(five.rfind('LIGHTENING THROUGH CUT'),five.index('PART 1 OUTER'))
-        self.assertIn('F600',five)
-        self.assertIn('CONTOUR DEPTH 3.175 MM',five)
-        four = next(v for k,v in files.items() if '_4mm_' in k)
-        self.assertIn('INSTALL HOLDING SCREWS',four)
+    def test_auto_network_is_deterministic_connected_and_includes_noncircles(self):
+        first=self.plan
+        second=build_plan(self.path,self.settings)
+        self.assertEqual(first['lightening']['web_edges'],second['lightening']['web_edges'])
+        self.assertEqual(first['lightening']['design_hash'],second['lightening']['design_hash'])
+        self.assertEqual(len(first['rib_anchors']),4)
+        self.assertTrue(any(a['diameter'] is None for a in first['rib_anchors']))
+        self.assertTrue(first['lightening']['all_bosses_redundant'])
+        self.assertTrue(first['lightening']['web_nodes'])
+        self.assertTrue(first['lightening']['web_edges'])
+        self.assertTrue(first['lightening']['star_spoke_counts'])
+        self.assertTrue(all(item['actual']==item['target']==5
+                            for item in first['lightening']['star_spoke_counts']))
+        self.assertGreaterEqual(
+            sum(edge['source']=='star' for edge in first['lightening']['web_edges']),
+            5*len(first['lightening']['star_spoke_counts']))
+        self.assertGreater(first['lightening']['count'],0)
+        self.assertLessEqual(first['lightening']['max_span_mm'],
+                             first['settings']['lightening_max_span']+.01)
+        self.assertTrue(all(f['span']<=f['adaptive_span_mm']+.01
+                            for f in first['inner'] if f.get('generated')))
+        self.assertGreaterEqual(first['lightening']['minimum_angle_deg'],
+                                first['settings']['lightening_min_angle']-1e-6)
+        self.assertTrue(all(f['minimum_angle']>=first['settings']['lightening_min_angle']-1e-6
+                            for f in first['inner'] if f.get('generated')))
+        segments=[LineString(edge['points']) for edge in first['lightening']['web_edges']]
+        for anchor in (a for a in first['rib_anchors']
+                       if a['strong_candidate'] and not a['strong']):
+            carrier=[LineString(edge['points']) for edge in first['lightening']['web_edges']
+                     if edge['source']=='carrier' and
+                     Point(anchor['center']).distance(LineString(edge['points']))<.12]
+            self.assertEqual(len(carrier),2)
+        for i,a in enumerate(segments):
+            endpoints={tuple(a.coords[0]),tuple(a.coords[-1])}
+            for b in segments[i+1:]:
+                intersection=a.intersection(b)
+                if intersection.is_empty:
+                    continue
+                self.assertLess(intersection.length,1e-7)
+                if intersection.geom_type=='Point':
+                    self.assertIn(tuple(intersection.coords[0]),
+                                  endpoints & {tuple(b.coords[0]),tuple(b.coords[-1])})
 
-    def test_smaller_openings_use_four_mm_contours_not_bores(self):
-        p = build_plan(self.path,{'material':'aluminum','lightening_enabled':True,
-                                'lightening_diameter':14,'extra_depth_enabled':False})
-        added = [f for f in p['inner'] if f.get('generated')]
-        self.assertTrue(added)
-        self.assertTrue(all(f['tool']==4 and f['kind']=='inner_circle' for f in added))
-        four = next(v for k,v in generate(p).items() if '_4mm_' in k)
-        self.assertLess(four.index('INSTALL HOLDING SCREWS'),four.index('LIGHTENING THROUGH CUT'))
-        self.assertLess(four.rfind('LIGHTENING THROUGH CUT'),four.index('CAD 14 TARGET'))
-        self.assertIn('CONTOUR DEPTH 3.175 MM',four)
-        self.assertIn('F300',four)
+    def test_full_protection_and_routes_avoid_unrelated_voids(self):
+        plan=self.plan
+        self.assertEqual(plan['settings']['lightening_bearing_clearance'],4)
+        self.assertEqual(plan['settings']['lightening_hole_clearance'],4)
+        anchors={a['id']:a for a in plan['rib_anchors']}
+        for feature in (f for f in plan['inner'] if f.get('generated')):
+            opening=Polygon(feature['boundary'])
+            centerline=LineString(feature['points'])
+            for anchor in anchors.values():
+                if not (anchor['bearing'] or anchor['strong']):
+                    continue
+                gap=(plan['settings']['lightening_bearing_clearance'] if anchor['bearing']
+                     else plan['settings']['lightening_hole_clearance'])
+                self.assertGreaterEqual(opening.distance(Polygon(anchor['boundary'])),gap-1e-5)
+                self.assertGreaterEqual(centerline.distance(Polygon(anchor['boundary'])),
+                                        gap+feature['tool']/2-.05)
+        for edge in plan['lightening']['web_edges']:
+            route=LineString(edge['points'])
+            for anchor in anchors.values():
+                if not (anchor['bearing'] or anchor['strong']):
+                    continue
+                self.assertLess(route.intersection(Polygon(anchor['boundary'])).length,1e-7)
 
-    def test_no_room_is_valid_and_reported(self):
-        p = build_plan(self.path,{'material':'aluminum','lightening_enabled':True,'lightening_border':100})
-        self.assertTrue(p['lightening']['enabled'])
-        self.assertEqual(p['lightening']['count'],0)
-        self.assertEqual(p['lightening']['reduction_percent'],0)
-        self.assertTrue(any('0 through-cut openings' in n for n in p['notes']))
+    def test_selected_four_mm_hole_gets_protected_boss(self):
+        ident=next(a['id'] for a in self.plan['rib_anchors'] if a['strong_candidate'])
+        plan=build_plan(self.path,dict(self.settings,strong_hole_ids=[ident]))
+        selected=next(a for a in plan['rib_anchors'] if a['id']==ident)
+        self.assertTrue(selected['strong'])
+        boundary=Polygon(selected['boundary'])
+        for feature in (f for f in plan['inner'] if f.get('generated')):
+            self.assertGreaterEqual(
+                Polygon(feature['boundary']).distance(boundary),
+                plan['settings']['lightening_hole_clearance']-1e-5)
+        self.assertEqual(plan['settings']['strong_hole_ids'],[ident])
+        self.assertTrue(all(item['actual']==item['target']==5
+                            for item in plan['lightening']['star_spoke_counts']))
+        self.assertEqual(len(plan['lightening']['star_spoke_counts']),2)
 
-    def test_multiple_parts_get_independent_patterns(self):
-        plate = cq.Workplane('XY').rect(70,100).extrude(3.175).val()
+    def test_star_rotation_changes_layout_but_keeps_exact_spokes(self):
+        rotated=build_plan(self.path,dict(self.settings,star_rotation_deg=18))
+        self.assertNotEqual(rotated['lightening']['design_hash'],
+                            self.plan['lightening']['design_hash'])
+        self.assertTrue(all(item['actual']==item['target']==5
+                            for item in rotated['lightening']['star_spoke_counts']))
+
+    def test_gcode_mass_and_operation_order(self):
+        plan=self.plan
+        self.assertGreater(plan['lightening']['removed_volume_mm3'],0)
+        self.assertGreater(plan['lightening']['reduction_percent'],0)
+        files=generate(plan)
+        total=0
+        for name,body in files.items():
+            validate_program(body,plan['stock'],3.175,2 if '_4mm_' in name else 2.5)
+            total+=body.count('AUTOMATIC RIB LIGHTENING THROUGH CUT')
+            if 'AUTOMATIC RIB LIGHTENING THROUGH CUT' in body and 'PART 1 OUTER' in body:
+                self.assertLess(body.rfind('AUTOMATIC RIB LIGHTENING THROUGH CUT'),
+                                body.index('PART 1 OUTER'))
+        self.assertEqual(total,plan['lightening']['count'])
+
+    def test_no_room_and_multiple_parts(self):
+        empty=build_plan(self.path,dict(self.settings,lightening_border=100))
+        self.assertEqual(empty['lightening']['count'],0)
+        plate=cq.Workplane('XY').rect(70,100).extrude(3.175).val()
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder)/'two.step'
+            path=Path(folder)/'two.step'
             cq.exporters.export(cq.Compound.makeCompound([plate,plate.translate((90,0,0))]),str(path))
-            p = build_plan(path,{'material':'aluminum','lightening_enabled':True})
-        self.assertEqual(len(p['lightening']['parts']),2)
-        self.assertTrue(all(part['count']>0 for part in p['lightening']['parts']))
-        self.assertEqual(len({f['id'] for f in p['features']}),len(p['features']))
+            plan=build_plan(path,{'material':'aluminum','lightening_enabled':True})
+        self.assertEqual(len(plan['lightening']['parts']),2)
+        self.assertTrue(all(part['count']>0 for part in plan['lightening']['parts']))
 
-    def test_polygon_geometry_clearances_ribs_volume_and_toolpaths(self):
-        for pattern,sides in (('rounded_triangle',3),('rounded_hexagon',6)):
-            with self.subTest(pattern=pattern):
-                settings = dict(self.settings,lightening_pattern=pattern)
-                p = build_plan(self.path,settings)
-                template = lightening_shape(settings)
-                arcs = [e for e in template.Edges() if e.geomType()=='CIRCLE']
-                self.assertEqual(len(arcs),sides)
-                self.assertTrue(all(abs(e.radius()-3)<1e-7 for e in arcs))
-                angle = (sides-2)*math.pi/sides
-                expected_area = sides/2*(25/2)**2*math.sin(2*math.pi/sides)
-                expected_area -= sides*3**2*(1/math.tan(angle/2)-(math.pi-angle)/2)
-                self.assertAlmostEqual(area(template),expected_area,places=5)
-                _,solid,face = load_model(self.path,settings)[0][0]
-                added = [f for f in p['inner'] if f.get('generated')]
-                self.assertTrue(added)
-                cuts = []
-                triangle_signs = set()
-                for f in added:
-                    self.assertEqual(f['pattern'],pattern)
-                    self.assertEqual(f['kind'],'inner_contour')
-                    self.assertEqual(f['tool'],contour_tool(settings,contour_size(template)))
-                    self.assertGreater(signed_area(f['points']),0)
-                    boundary = cq.Wire.makePolygon([cq.Vector(x,y,0) for x,y in f['boundary']])
-                    opening = cq.Solid.extrudeLinear(boundary,[],cq.Vector(0,0,-3.175))
-                    self.assertLess(opening.cut(solid).Volume(),.0001)
-                    self.assertGreaterEqual(boundary.distance(face.outerWire()),settings['lightening_border']-.03)
-                    for existing in face.innerWires():
-                        self.assertGreaterEqual(boundary.distance(existing),settings['lightening_hole_clearance']-.03)
-                    for existing in [g for g in p['features'] if not g.get('generated')]:
-                        target = cq.Solid.makeCylinder(existing['target']/2,3.175,cq.Vector(*existing['center'],-3.175))
-                        self.assertGreaterEqual(opening.distance(target),settings['lightening_hole_clearance']-.03)
-                    for prior in cuts:
-                        self.assertGreaterEqual(opening.distance(prior),settings['lightening_rib']-.03)
-                    for a,b in zip(f['points'],f['points'][1:]):
-                        for x,y in (a,b,[(a[0]+b[0])/2,(a[1]+b[1])/2]):
-                            self.assertGreaterEqual(boundary.distance(cq.Vertex.makeVertex(x,y,0)),f['tool']/2-.03)
-                    cuts.append(opening)
-                    box=boundary.BoundingBox()
-                    triangle_signs.add(1 if cq.Face.makeFromWires(boundary).Center().y>(box.ymin+box.ymax)/2 else -1)
-                if sides==3:
-                    self.assertEqual(triangle_signs,{-1,1})
-                remaining=solid.cut(cq.Compound.makeCompound(cuts))
-                self.assertTrue(remaining.isValid())
-                self.assertEqual(len(remaining.Solids()),1)
-                self.assertAlmostEqual(p['lightening']['removed_volume_mm3'],len(added)*expected_area*3.175,places=4)
-                files=generate(p)
-                total=0
-                for name,program in files.items():
-                    validate_program(program,p['stock'],3.175,2 if '_4mm_' in name else 2.5)
-                    total += program.count('LIGHTENING THROUGH CUT')
-                    if 'LIGHTENING THROUGH CUT' in program:
-                        self.assertIn(pattern.upper(),program)
-                        self.assertIn('CORNER R3 MM',program)
-                        if 'PART 1 OUTER' in program:
-                            self.assertLess(program.rfind('LIGHTENING THROUGH CUT'),program.index('PART 1 OUTER'))
-                self.assertEqual(total,len(added))
-
-    def test_pattern_validation_and_cutter_radius_limits(self):
-        for value in ('triangles','',None,True):
-            with self.subTest(value=value), self.assertRaises(ValueError):
-                config({'lightening_pattern':value})
-        for pattern in ('rounded_triangle','rounded_hexagon'):
-            for corner in (0,-1,True,float('nan'),1,20):
-                with self.subTest(pattern=pattern,corner=corner), self.assertRaises(ValueError):
-                    config({'material':'aluminum','lightening_enabled':True,
-                            'lightening_pattern':pattern,'lightening_corner_radius':corner})
-        self.assertEqual(config()['lightening_pattern'],'circle')
-        # The default triangle's smaller rounded bound is <18 mm; the hexagon is >18.
-        for pattern,tool in (('rounded_triangle',4),('rounded_hexagon',5)):
-            c=config({'material':'aluminum','lightening_enabled':True,'lightening_pattern':pattern})
-            self.assertEqual(contour_tool(c,contour_size(lightening_shape(c))),tool)
-        for pattern in ('rounded_triangle','rounded_hexagon'):
-            p=build_plan(self.path,{'lightening_enabled':True,'lightening_pattern':pattern})
-            self.assertFalse(p['lightening']['enabled'])
-            self.assertFalse(any(f.get('generated') for f in p['features']))
-
-    def test_invalid_values_and_candidate_limit(self):
-        for key in ('lightening_diameter','lightening_rib','lightening_border','lightening_hole_clearance'):
+    def test_invalid_values(self):
+        for key in ('lightening_rib','lightening_border','lightening_hole_clearance'):
             for value in (0,-1,True,float('nan')):
-                with self.subTest(key=key,value=value), self.assertRaises(ValueError):
+                with self.subTest(key=key,value=value),self.assertRaises(ValueError):
                     config({key:value})
-        for value in (4,5):
-            with self.assertRaisesRegex(ValueError,'exceed 5'):
-                config({'material':'aluminum','lightening_enabled':True,'lightening_diameter':value})
+        for value in ('dense','',None,True):
+            with self.subTest(value=value),self.assertRaises(ValueError):
+                config({'rib_layout_mode':value})
         with self.assertRaises(ValueError):
             config({'lightening_enabled':'yes'})
-        from cam import lightening_openings
-        solid = cq.Workplane('XY').rect(300,300).extrude(-3.175).val()
-        face = max(solid.Faces(),key=lambda f:f.Center().z)
-        with self.assertRaisesRegex(ValueError,'1000'):
-            lightening_openings(1,solid,face,[],config({'material':'aluminum','lightening_enabled':True,
-                               'lightening_diameter':6,'lightening_rib':.01}))
+        for value in (0,10,True,float('nan')):
+            with self.assertRaises(ValueError):
+                config({'material':'aluminum','lightening_enabled':True,'lightening_max_span':value})
+        with self.assertRaises(ValueError):
+            config({'material':'aluminum','lightening_enabled':True,
+                    'lightening_max_span':55,'lightening_near_hole_span':60})
+        with self.assertRaises(ValueError):
+            config({'web_edges':[{'part':1,'points':[[0,0],[0,0]]}]})
+        with self.assertRaises(ValueError):
+            build_plan(self.path,dict(self.settings,strong_hole_ids=['P1-H999']))
+        for value in (-1,72,True,float('nan')):
+            with self.assertRaises(ValueError):
+                config({'star_rotation_deg':value})
 
 
-if __name__ == '__main__':
+if __name__=='__main__':
     unittest.main()

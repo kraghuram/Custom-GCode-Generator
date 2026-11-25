@@ -151,9 +151,9 @@ class CAMTests(unittest.TestCase):
         plan = self.model_plan(part.val(), {'material':'aluminum'})
         self.assertEqual(sorted((round(f['size']),f['tool']) for f in plan['inner']),[(10,4),(20,5)])
 
-    def test_extra_depth_and_aluminum_passes_in_emitted_motion(self):
+    def test_extra_depth_and_per_tool_aluminum_passes_in_emitted_motion(self):
         for extra in (False,True):
-            plan = build_plan(SAMPLE, {'material':'aluminum', 'aluminum_passes':3,
+            plan = build_plan(SAMPLE, {'material':'aluminum',
                                        'extra_depth_enabled':extra,'breakthrough':.25})
             depth = 3.425 if extra else 3.175
             self.assertAlmostEqual(cutting_depth(plan['settings']),depth)
@@ -162,8 +162,10 @@ class CAMTests(unittest.TestCase):
                 validate_program(program,plan['stock'],depth,2 if '_4mm_' in name else 2.5)
                 labels = [float(v) for v in re.findall(r'\(CONTOUR DEPTH ([\d.]+) MM\)',program)]
                 self.assertTrue(labels)
+                passes = 3 if '_4mm_' in name else 2
                 self.assertEqual(sorted(set(round(v,4) for v in labels)),
-                                 sorted(set(round(depth*i/3,4) for i in (1,2,3))))
+                                 sorted(set(round(depth*i/passes,4)
+                                            for i in range(1,passes+1))))
 
     def test_wood_uses_only_four_mm_and_export_removes_stale_five_mm(self):
         files = generate(self.plan)
@@ -211,10 +213,16 @@ class CAMTests(unittest.TestCase):
                          (1524,1524,1000))
         self.assertEqual((aluminum['bore_feed4'],aluminum['contour_feed4'],aluminum['contour_feed5']),
                          (1524,300,600))
+        self.assertEqual((aluminum['aluminum_passes4'],aluminum['aluminum_passes5']),
+                         (3,2))
         legacy = config({'material':'aluminum','feed4':800,'feed5':700,'contour_feed4':350})
         self.assertEqual((legacy['bore_feed4'],legacy['contour_feed4'],legacy['contour_feed5']),
                          (800,350,700))
         self.assertNotIn('feed4',legacy)
+        legacy_passes = config({'material':'aluminum','aluminum_passes':4})
+        self.assertEqual((legacy_passes['aluminum_passes4'],
+                          legacy_passes['aluminum_passes5']), (4,4))
+        self.assertNotIn('aluminum_passes',legacy_passes)
         for key in ('bore_feed4','contour_feed4','contour_feed5'):
             for value in (0,-1,True,float('nan'),float('inf')):
                 with self.subTest(key=key,value=value), self.assertRaises(ValueError):
@@ -320,7 +328,10 @@ class CAMTests(unittest.TestCase):
 
     def test_invalid_settings_rejected(self):
         for values in ({'feed4':0},{'feed4':float('nan')},{'breakthrough':-1},
-                       {'clearance':.5},{'tool5':1},{'rpm4':22.5}, {'material':'steel'}, {'extra_depth_enabled':'false'}, {'aluminum_passes':3.5}, {'aluminum_passes':51}):
+                       {'clearance':.5},{'tool5':1},{'rpm4':22.5}, {'material':'steel'},
+                       {'extra_depth_enabled':'false'}, {'aluminum_passes':3.5},
+                       {'aluminum_passes':51}, {'aluminum_passes4':3.5},
+                       {'aluminum_passes5':51}):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 config(values)
 

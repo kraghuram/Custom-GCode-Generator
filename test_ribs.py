@@ -6,7 +6,7 @@ import cadquery as cq
 from shapely.geometry import Polygon,LineString
 from shapely.ops import unary_union
 from cam import build_plan,config,generate,load_model,wire_points
-from rib_geometry import validate_connections,connection_lines,buffer
+from rib_geometry import validate_connections,buffer
 from test_cam import validate_program
 
 
@@ -26,10 +26,14 @@ class RibTests(unittest.TestCase):
         corners.sort(key=lambda a:(a['center'][1],a['center'][0]))
         a,b,c,d=[a['id'] for a in corners]
         connections=[[center['id'],x] for x in (a,b,c,d)]
-        connections += [[a,b],[a,c],[b,d],[c,d],[a,'P1-EDGE']]
-        cls.settings=dict(material='aluminum',lightening_enabled=True,lightening_pattern='custom_ribs',
+        connections += [[a,b],[a,c],[b,d],[c,d]]
+        connections += [[node,'P1-EDGE'] for node in (a,b,c,d)]
+        cls.settings=dict(material='aluminum',lightening_enabled=True,rib_layout_mode='manual',
                           lightening_rib=8,lightening_border=8,lightening_hole_clearance=8,
-                          lightening_bearing_clearance=12,rib_connections=connections)
+                          lightening_bearing_clearance=12,lightening_max_span=200,
+                          lightening_near_hole_span=200,
+                          strong_hole_ids=[a,b,c,d],
+                          rib_connections=connections)
         cls.plan=build_plan(cls.path,cls.settings)
 
     @classmethod
@@ -77,17 +81,15 @@ class RibTests(unittest.TestCase):
         self.assertAlmostEqual(p['lightening']['reduction_percent'],100*removed/solid.Volume(),places=4)
         for name,body in generate(p).items():
             validate_program(body,p['stock'],3.175,2 if '_4mm_' in name else 2.5)
-            if 'CUSTOM_RIBS' in body:
+            if 'AUTOMATIC RIB LIGHTENING' in body:
                 self.assertIn('CONTOUR DEPTH 3.175 MM',body)
                 if 'PART 1 OUTER' in body:
-                    self.assertLess(body.rfind('LIGHTENING THROUGH CUT'),body.index('PART 1 OUTER'))
+                    self.assertLess(body.rfind('AUTOMATIC RIB LIGHTENING'),body.index('PART 1 OUTER'))
 
     def test_unconnected_islands_kept_solid(self):
         settings=dict(self.settings,rib_connections=[])
-        p=build_plan(self.path,settings)
-        self.assertEqual(p['lightening']['count'],0)
-        self.assertGreater(p['lightening']['skipped_regions'],0)
-        self.assertTrue(any('island' in note for note in p['notes']))
+        with self.assertRaisesRegex(ValueError,'two independent manual paths'):
+            build_plan(self.path,settings)
 
     def test_disable_and_wood_preserve_existing_paths(self):
         baseline=generate(build_plan(self.path,{'material':'aluminum'}))
@@ -110,6 +112,8 @@ class RibTests(unittest.TestCase):
         for value in (0,-1,True,float('nan')):
             for key in ('lightening_bearing_clearance','lightening_min_area'):
                 with self.assertRaises(ValueError):config({key:value})
+        with self.assertRaises(ValueError):
+            config({'strong_hole_ids':['P1-H1',3]})
         with self.assertRaisesRegex(ValueError,'2.55'):
             config(dict(self.settings,lightening_corner_radius=2))
 
