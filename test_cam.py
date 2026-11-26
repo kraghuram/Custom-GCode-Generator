@@ -153,7 +153,7 @@ class CAMTests(unittest.TestCase):
         part = cq.Workplane('XY').rect(120,180).extrude(3.175).val()
         for i,d in enumerate(diameters):
             part = part.cut(cq.Solid.makeCylinder(d/2,5,cq.Vector((i%3-1)*40,(i//3-1)*50,-1)))
-        for material in ('wood','aluminum'):
+        for material in ('wood','polycarbonate','aluminum'):
             p = self.model_plan(part, {'material':material})
             features = {round(f['nominal'],2):f for f in p['features']}
             self.assertAlmostEqual(features[4]['target'],4.24)
@@ -228,15 +228,30 @@ class CAMTests(unittest.TestCase):
             self.assertEqual(contours.count('SINGLE FULL-DEPTH CONTOUR'),4)
             self.assertNotIn('CONTOUR DEPTH ',contours)
 
+    def test_quarter_inch_polycarbonate_uses_four_mm_single_pass(self):
+        part = cq.Workplane('XY').rect(40,60).extrude(6.35).val()
+        plan = self.model_plan(part, {'material':'polycarbonate','thickness':6.35})
+        self.assertEqual(plan['settings']['thickness'],6.35)
+        self.assertTrue(all(f['tool']==4 for f in plan['features']+plan['outer']))
+        files = generate(plan)
+        self.assertEqual(len(files),1)
+        program = next(iter(files.values()))
+        self.assertEqual(program.count('SINGLE FULL-DEPTH CONTOUR'),1)
+        self.assertNotIn('CONTOUR DEPTH ',program)
+        validate_program(program,plan['stock'],6.35,2)
+
     def test_material_feed_defaults_and_legacy_overrides(self):
         wood = config()
         aluminum = config({'material':'aluminum'})
+        polycarbonate = config({'material':'polycarbonate'})
         self.assertEqual((wood['bore_feed4'],wood['contour_feed4'],wood['contour_feed5']),
                          (1524,1524,1000))
         self.assertEqual((aluminum['bore_feed4'],aluminum['contour_feed4'],aluminum['contour_feed5']),
                          (1524,300,600))
         self.assertEqual((aluminum['aluminum_passes4'],aluminum['aluminum_passes5']),
                          (3,2))
+        self.assertEqual((polycarbonate['bore_feed4'],polycarbonate['contour_feed4'],
+                          polycarbonate['contour_feed5']),(1524,1524,1000))
         legacy = config({'material':'aluminum','feed4':800,'feed5':700,'contour_feed4':350})
         self.assertEqual((legacy['bore_feed4'],legacy['contour_feed4'],legacy['contour_feed5']),
                          (800,350,700))
@@ -251,7 +266,7 @@ class CAMTests(unittest.TestCase):
                     config({key:value})
 
     def test_emitted_feeds_are_independent_for_bores_and_both_contour_tools(self):
-        for material in ('wood','aluminum'):
+        for material in ('wood','polycarbonate','aluminum'):
             for overrides in ({}, {'bore_feed4':900,'contour_feed4':275,'contour_feed5':575}):
                 settings = config({'material':material,**overrides})
                 plan = dict(self.plan,settings=settings)
@@ -276,7 +291,7 @@ class CAMTests(unittest.TestCase):
                         if line.startswith(('G1 X','G3 X')):
                             feeds.append(float(re.search(r'F([\d.]+)',line).group(1)))
                     check_feeds()
-                    if material == 'wood' or tool == 5:
+                    if material != 'aluminum' or tool == 5:
                         self.assertIn('contour',seen)
                     if tool==4:
                         self.assertIn('bore',seen)
@@ -321,8 +336,10 @@ class CAMTests(unittest.TestCase):
                 config(values)
 
     def test_non_prismatic_and_wrong_thickness_rejected(self):
-        with self.assertRaisesRegex(ValueError,'3.175'):
+        with self.assertRaisesRegex(ValueError,'selected 3.175'):
             self.model_plan(cq.Workplane('XY').rect(30,60).extrude(6).val())
+        with self.assertRaisesRegex(ValueError,'3.175 mm.*6.35 mm'):
+            config({'thickness':5})
         pocket = cq.Workplane('XY').rect(30,60).extrude(3.175)
         pocket = pocket.faces('>Z').workplane().circle(5).cutBlind(-1).val()
         with self.assertRaisesRegex(ValueError,'constant-section'):

@@ -1,6 +1,6 @@
 # Plate CAM — LinuxCNC plate prototype
 
-A local STEP-to-G-code generator for flat, 1/8-inch plates, with wood and aluminum tool-routing rules and an independent NGC toolpath viewer. STEP/NGC contents are treated as data. No cloud upload or machine connection is used.
+A local STEP-to-G-code generator for flat 1/8-inch and 1/4-inch plates, with wood, polycarbonate, and aluminum tool-routing rules and an independent NGC toolpath viewer. STEP/NGC contents are treated as data. No cloud upload or machine connection is used.
 
 ## Start on this Mac
 
@@ -26,23 +26,23 @@ Clearance targets are editable diameters, not radial allowances: defaults add 0.
 
 ## Material and tool rules
 
-| Operation | Wood | Aluminum |
-|---|---|---|
-| All bores | 4 mm | 4 mm |
-| Contours up to 5.02 mm | 4 mm | 4 mm |
-| Contours larger than 5.02 mm | 4 mm | 5 mm |
+| Operation | Wood | Polycarbonate | Aluminum |
+|---|---|---|---|
+| All bores | 4 mm | 4 mm | 4 mm |
+| Contours up to 5.02 mm | 4 mm | 4 mm | 4 mm |
+| Contours larger than 5.02 mm | 4 mm | 4 mm | 5 mm |
 
 Classification uses **nominal CAD diameter** for circles and the **smaller XY bounding dimension** for noncircular boundaries. Aluminum uses the largest cutter with at least 0.02 mm diametral path clearance, so recognized bearing holes use 5 mm while true bores up to 5 mm remain on 4 mm. Narrower necks may make an offset impossible, in which case the planner rejects it. Internal corners are limited by the chosen cutter radius.
 
-WCP-1513 is modeled as a true 4.000 mm cutter (T1/H1 by default); WCP-1514 is a true 5.000 mm cutter (T2/H2). Programs are split by cutter, only when used. Wood therefore normally produces a single 4 mm file containing bores, inner contours, then outer profiles. Aluminum produces a 4 mm file and, where needed, a separate 5 mm file. Within each file, inner cuts precede outer cuts; every part remains screw-held. Export removes an obsolete 5 mm program for the same source stem if the new recipe no longer uses that tool, leaving other jobs untouched.
+WCP-1513 is modeled as a true 4.000 mm cutter (T1/H1 by default); WCP-1514 is a true 5.000 mm cutter (T2/H2). Programs are split by cutter, only when used. Wood and polycarbonate produce a single 4 mm file containing bores, inner contours, then outer profiles. Aluminum produces a 4 mm file and, where needed, a separate 5 mm file. Within each file, inner cuts precede outer cuts; every part remains screw-held. Export removes an obsolete 5 mm program for the same source stem if the new recipe no longer uses that tool, leaving other jobs untouched.
 
 ## Cutting depth and passes
 
-Stock thickness is fixed at 3.175 mm. **Add extra cutting depth into the spoilboard** explicitly enables/disables the allowance. It defaults off, with a saved allowance of 0.20 mm; when disabled, the saved allowance is retained but final depth is exactly Z -3.175 mm. At 0.20 mm enabled, final depth is Z -3.375 mm. The preview and G-code use the same effective depth.
+Stock thickness defaults to **1/8 inch (3.175 mm)**. Selecting polycarbonate automatically selects **1/4 inch (6.35 mm)** stock and the 4 mm cutter; the label distinguishes stock thickness from cutter diameter. The uncommon 1/4-inch option can also be selected explicitly under **Setup & advanced settings**; the STEP geometry must match the selected thickness within 0.005 mm. **Add extra cutting depth into the spoilboard** explicitly enables/disables the allowance. It defaults off, with a saved allowance of 0.20 mm. The preview and G-code use the selected stock thickness plus that allowance when enabled.
 
-Wood contours enter vertically at the configured entry feed, then cut the entire boundary **once at the final, constant depth**. The optional spoilboard allowance is included in that depth. Aluminum contours default to **3 passes for the 4 mm cutter** and **2 passes for the 5 mm cutter**, each editable from 1 to 50. Every pass steps down vertically at the entry feed and cuts the boundary exactly once at constant depth; no additional finishing laps are generated. Circular bores retain the separately configured helix pitch, independent of contour pass count.
+Wood and polycarbonate contours enter vertically at the configured entry feed, then cut the entire boundary **once at the final, constant depth** with the 4 mm cutter. The optional spoilboard allowance is included in that depth. Aluminum contours default to **3 passes for the 4 mm cutter** and **2 passes for the 5 mm cutter**, each editable from 1 to 50. Every pass steps down vertically at the entry feed and cuts the boundary exactly once at constant depth; no additional finishing laps are generated. Circular bores retain the separately configured helix pitch, independent of contour pass count.
 
-Bore feed and contour feeds are independently editable in mm/min. Selecting aluminum defaults the 4 mm contour feed to **300 mm/min** and the 5 mm contour feed to **600 mm/min**. The bore feed remains 1,524 mm/min by default. The page retains separate feed edits for wood and aluminum until reloaded. Feeds and RPM remain trial settings for review with the actual material and machine; helix feed is limited by the vertical entry feed, which also controls contour step-downs.
+Bore feed and contour feeds are independently editable in mm/min. Selecting aluminum defaults the 4 mm contour feed to **300 mm/min** and the 5 mm contour feed to **600 mm/min**. Polycarbonate initially uses the existing wood feed values. The bore feed remains 1,524 mm/min by default. The page retains separate feed edits for each material until reloaded. Feeds and RPM remain trial settings for review with the actual material and machine; helix feed is limited by the vertical entry feed, which also controls contour step-downs.
 
 | Setting | Initial value |
 |---|---:|
@@ -86,7 +86,7 @@ Limits: 2,000 saved web edges and 600 raw candidate regions per plate.
 
 ## Stock, zero and workholding
 
-Rotate the entire layout by 90° if X bounds exceed Y, preserving all part placements. The **Extra X / Extra Y** controls independently choose the total stock added to each dimension, in inches. Both default to 0.5 inch (12.7 mm total, 6.35 mm per side), and either may be set to zero. The layout stays centered: half the selected allowance is placed on each side. For example, Extra X = 0.5 inch and Extra Y = 0.25 inch adds 12.7 mm to X and 6.35 mm to Y. Stock dimensions, part coordinates, and emitted paths all use these allowances. Outer cutter paths can extend beyond the stock edges at small allowances; check travel and workholding. JSON recipes use `stock_extra_x` and `stock_extra_y` in **millimeters**, each defaulting to 12.7. Legacy `margin` recipes (millimeters per side) are converted to the new axis allowances; an explicit axis allowance takes precedence. G54 zero is the stock front-left corner at the stock top; +Y points to the rear. Parts must share a top plane and match the 3.175 mm thickness within 0.005 mm.
+Rotate the entire layout by 90° if X bounds exceed Y, preserving all part placements. The **Extra X / Extra Y** controls independently choose the total stock added to each dimension, in inches. Both default to 0.5 inch (12.7 mm total, 6.35 mm per side), and either may be set to zero. The layout stays centered: half the selected allowance is placed on each side. For example, Extra X = 0.5 inch and Extra Y = 0.25 inch adds 12.7 mm to X and 6.35 mm to Y. Stock dimensions, part coordinates, and emitted paths all use these allowances. Outer cutter paths can extend beyond the stock edges at small allowances; check travel and workholding. JSON recipes use `stock_extra_x` and `stock_extra_y` in **millimeters**, each defaulting to 12.7. Legacy `margin` recipes (millimeters per side) are converted to the new axis allowances; an explicit axis allowance takes precedence. G54 zero is the stock front-left corner at the stock top; +Y points to the rear. Parts must share a top plane and match the selected 3.175 mm or 6.35 mm thickness within 0.005 mm.
 
 Secure stock before boring. The optional pause after bores stops the spindle and retracts with M0 so screws can be installed through selected completed holes. Retain each finished part and keep screw heads clear of cutting paths and travel. Contours leave inner slugs; arrange their retention/removal. Fixture, screw-head, holder and travel-limit collision checks are not modeled.
 

@@ -110,8 +110,8 @@ def config(values=None):
             c[k]=sorted(set(v))
             continue
         if k == 'material':
-            if v not in ('wood', 'aluminum'):
-                raise ValueError('Material must be wood or aluminum')
+            if v not in ('wood', 'aluminum', 'polycarbonate'):
+                raise ValueError('Material must be wood, aluminum, or polycarbonate')
             continue
         if k in ('pause_after_bores', 'extra_depth_enabled', 'lightening_enabled'):
             if not isinstance(v, bool):
@@ -125,8 +125,8 @@ def config(values=None):
         if k not in ('machine_retract', 'breakthrough', 'stock_extra_x', 'stock_extra_y',
                      'star_rotation_deg') and v <= 0:
             raise ValueError(f'{k} must be positive')
-    if abs(c['thickness'] - 3.175) > 1e-8:
-        raise ValueError('This version supports 1/8 inch stock only')
+    if all(abs(c['thickness'] - supported) > 1e-8 for supported in (3.175, 6.35)):
+        raise ValueError('Stock thickness must be 3.175 mm (1/8 inch) or 6.35 mm (1/4 inch)')
     if not 0 <= c['breakthrough'] <= 1:
         raise ValueError('Breakthrough must be between 0 and 1 mm')
     if c['clearance'] <= c['approach']:
@@ -262,7 +262,9 @@ def load_model(path, c):
     for n, solid in enumerate(model.Solids(), 1):
         sb = solid.BoundingBox()
         if abs(sb.zlen - c['thickness']) > 0.005 or abs(sb.zmax) > 0.005:
-            raise ValueError('All parts must be flat in XY, share a top plane, and be 3.175 mm thick')
+            raise ValueError(
+                f'All parts must be flat in XY, share a top plane, and match the selected '
+                f'{c["thickness"]:g} mm stock thickness')
         faces = []
         for face in solid.Faces():
             if face.geomType() == 'PLANE':
@@ -480,12 +482,12 @@ def build_plan(path, settings=None):
                        f'{lightening["skipped_regions"]} regions were kept solid because they enclose an unconnected island, are too small, or cannot be machined reliably. '
                        'The span and redundant-attachment checks are geometric safeguards, not load analysis; review and edit the web before machining.']
                       if lightening['enabled'] else []),
-                    ('Wood: enter at final depth, then cut each contour once at constant Z.'
-                     if c['material'] == 'wood' else
+                    (f'{c["material"].title()}: enter at final depth, then cut each contour once at constant Z.'
+                     if c['material'] != 'aluminum' else
                     f'Aluminum: 4 mm contours use {c["aluminum_passes4"]} depth passes and '
                     f'5 mm contours use {c["aluminum_passes5"]}; each pass steps down, then cuts one constant-depth lap.'),
                     'Round holes up to nominal 5 mm use bores with the 4 mm cutter; all other cuts use 2D contours.',
-                    'Wood uses 4 mm for every cut. Aluminum uses 4 mm for bores up to 5 mm and 5 mm for every larger contour, including bearing holes.',
+                    'Wood and polycarbonate use 4 mm for every cut. Aluminum uses 4 mm for bores up to 5 mm and 5 mm for every larger contour, including bearing holes.',
                     'Contour size is nominal diameter for circles, otherwise the smaller XY bounding dimension.',
                     f'Clearance targets: nominal 4 mm screws to {c["screw_diameter"]:g} mm; nominal 14 mm bearings to {c["bearing_diameter"]:g} mm. Legacy 4.1/14.3 mm inputs remain supported.',
                     f'Cutting feeds: 4 mm bores {c["bore_feed4"]:g}, 4 mm contours {c["contour_feed4"]:g}, 5 mm contours {c["contour_feed5"]:g} mm/min. Helix feed is limited by entry feed; contour step-downs use the entry feed.',
@@ -546,7 +548,7 @@ class Program:
         else:
             self.add(f'({f["id"]} CAD {fmt(f["nominal"])} TARGET {fmt(f["target"])} MM)')
         self.start((x+r, y))
-        if f['kind'] != 'bore' and self.c['material'] == 'wood':
+        if f['kind'] != 'bore' and self.c['material'] != 'aluminum':
             self.add(f'(SINGLE FULL-DEPTH CONTOUR {fmt(depth)} MM)')
             self.add(f'G1 Z{fmt(-depth)} F{fmt(self.c["plunge"])}')
             for sign in (-1, 1):
@@ -587,7 +589,7 @@ class Program:
         self.add(f'(PART {f["part"]} {f["kind"].upper()})')
         self.start(points[0])
         depth = cutting_depth(self.c)
-        if self.c['material'] == 'wood':
+        if self.c['material'] != 'aluminum':
             self.add(f'(SINGLE FULL-DEPTH CONTOUR {fmt(depth)} MM)')
             self.add(f'G1 Z{fmt(-depth)} F{fmt(self.c["plunge"])}')
             for point in points[1:]:

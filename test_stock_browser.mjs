@@ -21,7 +21,11 @@ const generate=async()=>{await ev('document.getElementById("build").click()');aw
 try{
  await call('Runtime.enable');await call('Page.enable');await call('Page.bringToFront');await call('Emulation.setDeviceMetricsOverride',{width:1500,height:1700,deviceScaleFactor:1,mobile:false});await call('Page.navigate',{url:base});await wait('!!document.getElementById("stock_extra_x")');
  check(await ev('document.getElementById("stock_extra_x").value==="0.5"&&document.getElementById("stock_extra_y").value==="0.5"'),'Defaults must be half a total inch per axis');
+ check(await ev('document.getElementById("thickness").value==="3.175"'),'Stock thickness must default to 1/8 inch');
  check(await ev('document.getElementById("material").value===""'),'Material must not have a default selection');
+ await ev('document.getElementById("material").value="polycarbonate";document.getElementById("material").dispatchEvent(new Event("change"))');
+ check(await ev('document.getElementById("thickness").value==="6.35"'),'Polycarbonate must select 1/4-inch stock');
+ await ev('document.getElementById("material").value="";document.getElementById("material").dispatchEvent(new Event("change"))');
  await ev('document.getElementById("build").click()');check(await ev('document.getElementById("status").textContent.includes("Select a material")'),'Generation did not require a material');
  const {root:doc}=await call('DOM.getDocument'),{nodeId}=await call('DOM.querySelector',{nodeId:doc.nodeId,selector:'#file'});
  await call('DOM.setFileInputFiles',{nodeId,files:[path.join(root,'examples/TopPlate.step')]});await ev('document.getElementById("file").dispatchEvent(new Event("change"));document.getElementById("material").value="wood";document.getElementById("material").dispatchEvent(new Event("change"))');
@@ -54,7 +58,7 @@ try{
  await ev('document.getElementById("bore_feed4").value="900";document.getElementById("contour_feed4").value="275";document.getElementById("contour_feed5").value="575";document.getElementById("bore_feed4").dispatchEvent(new Event("input"))');
  check(await ev('document.querySelectorAll("#exports a[download]").length===0'),'Feed changes retained stale downloads');
  r=await generate();near(r.plan.settings.bore_feed4,900);near(r.plan.settings.contour_feed4,275);near(r.plan.settings.contour_feed5,575);
- for(const material of ['wood','aluminum'])await ev(`document.getElementById("material").value=${JSON.stringify(material)};document.getElementById("material").dispatchEvent(new Event("change"))`);
+ for(const material of ['wood','polycarbonate','aluminum'])await ev(`document.getElementById("material").value=${JSON.stringify(material)};document.getElementById("material").dispatchEvent(new Event("change"))`);
  check(await ev('document.getElementById("bore_feed4").value==="900"&&document.getElementById("contour_feed4").value==="275"&&document.getElementById("contour_feed5").value==="575"'),'Material switch lost feed edits');
  await ev('document.getElementById("bore_feed4").value="0";document.getElementById("bore_feed4").dispatchEvent(new Event("input"));document.getElementById("build").click()');await wait('document.getElementById("status").className==="error"');
  check(await ev('document.getElementById("status").textContent.includes("positive")'),'Zero bore feed accepted');
