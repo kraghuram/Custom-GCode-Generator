@@ -1,0 +1,37 @@
+{
+  "assumed_saw_port_od_mm": 63.5,
+  "diametral_clearance_mm": 0.6,
+  "cad_volume_cm3": 129.51,
+  "parts": {
+    "elbow": {
+      "triangles": 15050,
+      "closed_manifold": true,
+      "mesh_volume_mm3": 129394.55
+    },
+    "elbow_print": {
+      "triangles": 15050,
+      "closed_manifold": true,
+      "mesh_volume_mm3": 129394.55
+    },
+    "fit_ring_ID_63.7mm": {
+      "triangles": 840,
+      "closed_manifold": true,
+      "mesh_volume_mm3": 6721.51
+    },
+    "fit_ring_ID_64.1mm": {
+      "triangles": 840,
+      "closed_manifold": true,
+      "mesh_volume_mm3": 6761.7
+    },
+    "fit_ring_ID_64.5mm": {
+      "triangles": 840,
+      "closed_manifold": true,
+      "mesh_volume_mm3": 6801.89
+    }
+  },
+  "print_envelope_mm": [
+    143.27,
+    70.61,
+    160.32
+  ]
+}

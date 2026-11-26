@@ -18,7 +18,7 @@ Open <http://127.0.0.1:8765>. Choose a STEP file, select material and machining 
 | Nominal CAD feature | Default target / operation |
 |---|---|
 | Ø4 mm screw hole | Ø4.24 mm, bore with 4 mm cutter |
-| Ø14 mm bearing hole | Ø14.3 mm, 2D contour with 4 mm cutter |
+| Ø14 mm bearing hole | Ø14.3 mm, 2D contour with 5 mm cutter in aluminum |
 | Other round holes up to and including Ø5 mm | Bore with 4 mm cutter; retain CAD diameter |
 | All other openings and outside boundaries | 2D contour |
 
@@ -29,10 +29,10 @@ Clearance targets are editable diameters, not radial allowances: defaults add 0.
 | Operation | Wood | Aluminum |
 |---|---|---|
 | All bores | 4 mm | 4 mm |
-| Contours smaller than 18 mm | 4 mm | 4 mm |
-| Contours 18 mm and larger | 4 mm | 5 mm |
+| Contours up to 5.02 mm | 4 mm | 4 mm |
+| Contours larger than 5.02 mm | 4 mm | 5 mm |
 
-Classification uses **nominal CAD diameter** for circles and the **smaller XY bounding dimension** for noncircular boundaries. Exactly 18 mm follows the large-contour rule. Narrower necks may make an offset impossible, in which case the planner rejects it. Internal corners are limited by the chosen cutter radius.
+Classification uses **nominal CAD diameter** for circles and the **smaller XY bounding dimension** for noncircular boundaries. Aluminum uses the largest cutter with at least 0.02 mm diametral path clearance, so recognized bearing holes use 5 mm while true bores up to 5 mm remain on 4 mm. Narrower necks may make an offset impossible, in which case the planner rejects it. Internal corners are limited by the chosen cutter radius.
 
 WCP-1513 is modeled as a true 4.000 mm cutter (T1/H1 by default); WCP-1514 is a true 5.000 mm cutter (T2/H2). Programs are split by cutter, only when used. Wood therefore normally produces a single 4 mm file containing bores, inner contours, then outer profiles. Aluminum produces a 4 mm file and, where needed, a separate 5 mm file. Within each file, inner cuts precede outer cuts; every part remains screw-held. Export removes an obsolete 5 mm program for the same source stem if the new recipe no longer uses that tool, leaving other jobs untouched.
 
@@ -40,9 +40,9 @@ WCP-1513 is modeled as a true 4.000 mm cutter (T1/H1 by default); WCP-1514 is a 
 
 Stock thickness is fixed at 3.175 mm. **Add extra cutting depth into the spoilboard** explicitly enables/disables the allowance. It defaults off, with a saved allowance of 0.20 mm; when disabled, the saved allowance is retained but final depth is exactly Z -3.175 mm. At 0.20 mm enabled, final depth is Z -3.375 mm. The preview and G-code use the same effective depth.
 
-Wood contours enter vertically at the configured entry feed, then cut the entire boundary **once at the final, constant depth**. They do not ramp around the contour or add a second finishing lap. The optional spoilboard allowance is included in that depth. Aluminum contour passes default to **4**, editable from 1 to 50 (for example, choose 3); each aluminum depth pass uses a ramp around the boundary followed by a finishing lap. Circular bores retain the separately configured helix pitch, independent of contour pass count.
+Wood contours enter vertically at the configured entry feed, then cut the entire boundary **once at the final, constant depth**. The optional spoilboard allowance is included in that depth. Aluminum contours default to **3 passes for the 4 mm cutter** and **2 passes for the 5 mm cutter**, each editable from 1 to 50. Every pass steps down vertically at the entry feed and cuts the boundary exactly once at constant depth; no additional finishing laps are generated. Circular bores retain the separately configured helix pitch, independent of contour pass count.
 
-Bore feed and contour feeds are independently editable in mm/min. Selecting aluminum defaults the 4 mm contour feed to **300 mm/min** and the 5 mm contour feed to **600 mm/min**. The bore feed remains 1,524 mm/min by default. The page retains separate feed edits for wood and aluminum until reloaded. Feeds and RPM remain trial settings for review with the actual material and machine; helix/ramp feeds are also limited by the vertical entry feed.
+Bore feed and contour feeds are independently editable in mm/min. Selecting aluminum defaults the 4 mm contour feed to **300 mm/min** and the 5 mm contour feed to **600 mm/min**. The bore feed remains 1,524 mm/min by default. The page retains separate feed edits for wood and aluminum until reloaded. Feeds and RPM remain trial settings for review with the actual material and machine; helix feed is limited by the vertical entry feed, which also controls contour step-downs.
 
 | Setting | Initial value |
 |---|---:|

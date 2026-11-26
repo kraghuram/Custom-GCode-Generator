@@ -6,6 +6,7 @@ import math
 import hashlib
 from pathlib import Path
 import cadquery as cq
+from shapely.geometry import Polygon
 
 
 DEFAULTS = dict(
@@ -161,8 +162,10 @@ def cutting_depth(c):
 
 
 def contour_tool(c, size):
-    # Exactly 18 mm uses the large-contour rule. The tolerance absorbs STEP noise.
-    return 5 if c['material'] == 'aluminum' and size >= 18 - 1e-6 else 4
+    # Aluminum uses the largest cutter that fits. True bores at or below 5 mm
+    # are assigned to the 4 mm cutter before contour selection; contours also
+    # need 0.02 mm diametral clearance for a valid cutter-center path.
+    return 5 if c['material'] == 'aluminum' and size > 5.02 + 1e-6 else 4
 
 
 def contour_size(wire):
@@ -194,7 +197,7 @@ def signed_area(points):
 
 
 def offset(wire, radius, outside):
-    """Choose offset by enclosed area, independent of STEP wire orientation."""
+    """Return offset points, independent of STEP wire orientation."""
     original = area(wire)
     candidates = []
     for sign in (1, -1):
@@ -209,9 +212,22 @@ def offset(wire, radius, outside):
                 candidates.append(wires[0])
         except Exception:
             continue
-    if len(candidates) != 1:
+    if len(candidates) == 1:
+        return wire_points(candidates[0])
+
+    # OpenCascade occasionally fails to offset valid mixed line/arc profiles.
+    # Fall back to a sampled planar buffer, while retaining the same single,
+    # closed, cutter-clear contour requirements.
+    source = Polygon(wire_points(wire))
+    if not source.is_valid or source.is_empty:
         raise ValueError('Contour cannot be offset reliably for this cutter; narrow or split feature')
-    return candidates[0]
+    buffered = source.buffer(radius if outside else -radius,
+                             quad_segs=16, join_style='round')
+    if (buffered.geom_type != 'Polygon' or buffered.is_empty or
+            not buffered.is_valid or len(buffered.interiors) != 0 or
+            abs(buffered.boundary.distance(source.boundary) - radius) > 0.025):
+        raise ValueError('Contour cannot be offset reliably for this cutter; narrow or split feature')
+    return [[float(x), float(y)] for x, y in buffered.exterior.coords]
 
 
 def circle_info(wire):
@@ -320,7 +336,7 @@ def build_plan(path, settings=None):
                              inner=[wire_points(w) for w in face.innerWires()]))
         size = contour_size(face.outerWire())
         tool = contour_tool(c, size)
-        op = wire_points(offset(face.outerWire(), tool/2, True))
+        op = offset(face.outerWire(), tool/2, True)
         if signed_area(op) > 0:  # Outside climb milling: clockwise.
             op = list(reversed(op))
         outer_paths.append(dict(part=n, points=op, kind='outer', tool=tool, size=size))
@@ -357,7 +373,7 @@ def build_plan(path, settings=None):
                 opening_solids.append((ident, cq.Solid.extrudeLinear(wire, [], cq.Vector(0,0,-c['thickness']))))
                 size = contour_size(wire)
                 tool = contour_tool(c, size)
-                pts = wire_points(offset(wire, tool/2, False))
+                pts = offset(wire, tool/2, False)
                 if signed_area(pts) < 0:
                     pts = list(reversed(pts))
                 feature = dict(id=ident, part=n, nominal=None, target=None,
@@ -467,12 +483,12 @@ def build_plan(path, settings=None):
                     ('Wood: enter at final depth, then cut each contour once at constant Z.'
                      if c['material'] == 'wood' else
                     f'Aluminum: 4 mm contours use {c["aluminum_passes4"]} depth passes and '
-                    f'5 mm contours use {c["aluminum_passes5"]} with ramp entry and finishing laps.'),
+                    f'5 mm contours use {c["aluminum_passes5"]}; each pass steps down, then cuts one constant-depth lap.'),
                     'Round holes up to nominal 5 mm use bores with the 4 mm cutter; all other cuts use 2D contours.',
-                    'Wood uses 4 mm for every cut. Aluminum contours below 18 mm use 4 mm; 18 mm and larger use 5 mm.',
+                    'Wood uses 4 mm for every cut. Aluminum uses 4 mm for bores up to 5 mm and 5 mm for every larger contour, including bearing holes.',
                     'Contour size is nominal diameter for circles, otherwise the smaller XY bounding dimension.',
                     f'Clearance targets: nominal 4 mm screws to {c["screw_diameter"]:g} mm; nominal 14 mm bearings to {c["bearing_diameter"]:g} mm. Legacy 4.1/14.3 mm inputs remain supported.',
-                    f'Cutting feeds: 4 mm bores {c["bore_feed4"]:g}, 4 mm contours {c["contour_feed4"]:g}, 5 mm contours {c["contour_feed5"]:g} mm/min. Helix and ramp feeds are limited by entry feed.',
+                    f'Cutting feeds: 4 mm bores {c["bore_feed4"]:g}, 4 mm contours {c["contour_feed4"]:g}, 5 mm contours {c["contour_feed5"]:g} mm/min. Helix feed is limited by entry feed; contour step-downs use the entry feed.',
                     f'Extra depth is {"enabled" if c["extra_depth_enabled"] else "disabled"}; final cutting depth {cutting_depth(c):.3f} mm.',
                     'G54 X0 Y0 = stock front-left; Z0 = stock top. Positive Y goes toward the back.',
                     f'Stock allowance: X +{c["stock_extra_x"]:g} mm total, Y +{c["stock_extra_y"]:g} mm total, centered on the layout.',
@@ -537,20 +553,24 @@ class Program:
                 self.add(f'G3 X{fmt(x+sign*r)} Y{fmt(y)} I{fmt(sign*r)} J0 F{fmt(feed_setting)}')
             self.add(f'G0 Z{fmt(self.c["clearance"])}')
             return
-        if f['kind'] == 'bore':
-            levels = [depth]
-        else:
+        if f['kind'] != 'bore':
             passes = (int(self.c[f'aluminum_passes{f["tool"]}'])
                       if self.c['material'] == 'aluminum' else 1)
-            levels = [depth * (i+1)/passes for i in range(passes)]
+            for i in range(passes):
+                level = depth * (i+1) / passes
+                self.add(f'(CONTOUR DEPTH {fmt(level)} MM)')
+                self.add(f'G1 Z{fmt(-level)} F{fmt(self.c["plunge"])}')
+                for sign in (-1, 1):
+                    self.add(f'G3 X{fmt(x+sign*r)} Y{fmt(y)} I{fmt(sign*r)} J0 F{fmt(feed_setting)}')
+            self.add(f'G0 Z{fmt(self.c["clearance"])}')
+            return
+
         previous = 0
-        for level in levels:
+        for level in [depth]:
             turns = max(1, math.ceil((level-previous)/pitch))
             half_drop = (level-previous) / (turns*2)
             arc_length = math.hypot(math.pi*r, half_drop)
             feed = min(feed_setting, self.c['plunge'] * arc_length/half_drop)
-            if f['kind'] != 'bore':
-                self.add(f'(CONTOUR DEPTH {fmt(level)} MM)')
             for k in range(turns*2):
                 right = k % 2 == 1
                 self.add(f'G3 X{fmt(x+r if right else x-r)} Y{fmt(y)} '
@@ -566,8 +586,6 @@ class Program:
             self.add(f'({f["id"]} AUTOMATIC RIB LIGHTENING THROUGH CUT SIZE {fmt(f["opening_size"])} CORNER R{fmt(f["corner_radius"])} MM)')
         self.add(f'(PART {f["part"]} {f["kind"].upper()})')
         self.start(points[0])
-        lengths = [math.dist(a,b) for a,b in zip(points, points[1:])]
-        total = sum(lengths)
         depth = cutting_depth(self.c)
         if self.c['material'] == 'wood':
             self.add(f'(SINGLE FULL-DEPTH CONTOUR {fmt(depth)} MM)')
@@ -579,16 +597,11 @@ class Program:
         passes = (int(self.c[f'aluminum_passes{f["tool"]}'])
                   if self.c['material'] == 'aluminum' else 1)
         for i in range(passes):
-            previous = depth*i/passes
-            stepdown = depth/passes
-            self.add(f'(CONTOUR DEPTH {fmt(previous+stepdown)} MM)')
-            travelled = 0
-            ramp_feed = min(feed, self.c['plunge'] * math.hypot(total,stepdown)/stepdown)
-            for b, length in zip(points[1:], lengths):
-                travelled += length
-                self.add(f'G1 X{fmt(b[0])} Y{fmt(b[1])} Z{fmt(-previous-stepdown*travelled/total)} F{fmt(ramp_feed)}')
-            for p in points[1:]:
-                self.add(f'G1 X{fmt(p[0])} Y{fmt(p[1])} F{fmt(feed)}')
+            level = depth * (i+1) / passes
+            self.add(f'(CONTOUR DEPTH {fmt(level)} MM)')
+            self.add(f'G1 Z{fmt(-level)} F{fmt(self.c["plunge"])}')
+            for point in points[1:]:
+                self.add(f'G1 X{fmt(point[0])} Y{fmt(point[1])} F{fmt(feed)}')
         self.add(f'G0 Z{fmt(self.c["clearance"])}')
 
     def pause(self):

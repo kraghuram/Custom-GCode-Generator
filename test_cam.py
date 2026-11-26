@@ -5,8 +5,10 @@ from pathlib import Path
 import re
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import cadquery as cq
+import cam
 from cam import DEFAULTS, build_plan, config, generate, signed_area, export, cutting_depth
 
 ROOT = Path(__file__).resolve().parent
@@ -103,10 +105,17 @@ class CAMTests(unittest.TestCase):
         results = {k:validate_program(v,self.plan['stock'],3.175,2 if '_4mm_' in k else 2.5)
                    for k,v in files.items()}
         four_result = next(v for k,v in results.items() if '_4mm_' in k)
-        self.assertEqual(four_result['arcs'],2144)
-        self.assertEqual(four_result['swept_circle_diameters'],[4.24,14.3])
+        self.assertEqual(four_result['swept_circle_diameters'],[4.24])
         five_result = next(v for k,v in results.items() if '_5mm_' in k)
-        self.assertEqual(five_result['swept_circle_diameters'],[78.74])
+        self.assertEqual(five_result['swept_circle_diameters'],[14.3,78.74])
+        bearing_contours = five.split('(PART 1 OUTER)',1)[0]
+        contour_count = bearing_contours.count('(2D CONTOUR - 5MM CUTTER)')
+        depth_count = bearing_contours.count('(CONTOUR DEPTH ')
+        self.assertEqual(depth_count,2*contour_count)
+        self.assertEqual(sum(line.startswith('G3 X')
+                             for line in bearing_contours.splitlines()),2*depth_count)
+        self.assertFalse(any(line.startswith('G3 X') and ' Z' in line
+                             for line in bearing_contours.splitlines()))
         destination = ROOT/'output'/'aluminum'
         destination.mkdir(parents=True,exist_ok=True)
         (destination/'validation.json').write_text(json.dumps(results,indent=2)+'\n')
@@ -116,6 +125,17 @@ class CAMTests(unittest.TestCase):
             path = Path(folder)/'test.step'
             cq.exporters.export(shape,str(path))
             return build_plan(path,settings)
+
+    def test_polygon_offset_fallback_handles_kernel_failure(self):
+        class BrokenWire:
+            def offset2D(self, *_args, **_kwargs):
+                raise ValueError('simulated OpenCascade offset failure')
+
+        square = [[0,0],[10,0],[10,10],[0,10],[0,0]]
+        with patch('cam.area',return_value=100), patch('cam.wire_points',return_value=square):
+            points = cam.offset(BrokenWire(),2,True)
+        self.assertGreater(abs(signed_area(points)),100)
+        self.assertGreater(len(points),len(square))
 
     def test_arbitrary_inner_contour_and_two_parts(self):
         a = cq.Workplane('XY').rect(35,60).extrude(3.175)
@@ -140,7 +160,7 @@ class CAMTests(unittest.TestCase):
             self.assertAlmostEqual(features[14]['target'],14.3)
             self.assertEqual({round(f['nominal'],2) for f in p['bores']},{4,5})
             for d,f in features.items():
-                self.assertEqual(f['tool'],5 if material=='aluminum' and d>=18 else 4)
+                self.assertEqual(f['tool'],5 if material=='aluminum' and d>5.02 else 4)
                 self.assertAlmostEqual(2*f['radius']+f['tool'],f['target'])
             self.assertEqual(p['outer'][0]['tool'],5 if material=='aluminum' else 4)
 
@@ -149,7 +169,7 @@ class CAMTests(unittest.TestCase):
         part = part.faces('>Z').workplane().center(0,-35).rect(10,50).cutThruAll()
         part = part.faces('>Z').workplane(centerOption='CenterOfBoundBox').center(0,35).rect(20,20).cutThruAll()
         plan = self.model_plan(part.val(), {'material':'aluminum'})
-        self.assertEqual(sorted((round(f['size']),f['tool']) for f in plan['inner']),[(10,4),(20,5)])
+        self.assertEqual(sorted((round(f['size']),f['tool']) for f in plan['inner']),[(10,5),(20,5)])
 
     def test_extra_depth_and_per_tool_aluminum_passes_in_emitted_motion(self):
         for extra in (False,True):
@@ -161,7 +181,9 @@ class CAMTests(unittest.TestCase):
             for name,program in files.items():
                 validate_program(program,plan['stock'],depth,2 if '_4mm_' in name else 2.5)
                 labels = [float(v) for v in re.findall(r'\(CONTOUR DEPTH ([\d.]+) MM\)',program)]
-                self.assertTrue(labels)
+                if not labels:
+                    self.assertIn('_4mm_',name)
+                    continue
                 passes = 3 if '_4mm_' in name else 2
                 self.assertEqual(sorted(set(round(v,4) for v in labels)),
                                  sorted(set(round(depth*i/passes,4)
@@ -254,7 +276,8 @@ class CAMTests(unittest.TestCase):
                         if line.startswith(('G1 X','G3 X')):
                             feeds.append(float(re.search(r'F([\d.]+)',line).group(1)))
                     check_feeds()
-                    self.assertIn('contour',seen)
+                    if material == 'wood' or tool == 5:
+                        self.assertIn('contour',seen)
                     if tool==4:
                         self.assertIn('bore',seen)
 
