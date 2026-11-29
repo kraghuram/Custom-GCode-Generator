@@ -59,6 +59,11 @@ test('comments are data; parentheses, semicolons and N numbers do not affect geo
  const p=parse('%\n(comment\nG1 X999 (not instructions))\nN10 G21 G90\nN20 G0 X0 Y0 Z0\nN30 G1 X2 F100 ; G1 X999\nM30\nG1 X888\n%');
  near(p.bounds.max[0],2);assert.equal(p.records.at(-1).kind,'end');
 });
+test('PlateCAM adjusted-opening comments mark only their operation',()=>{
+ const p=program('(PART 1 INNER_CONTOUR)\n(ADJUSTED OPENING P1-H1 ENLARGED 0.5 MM PER SIDE)\nG1 X1 F100\n(PART 1 OUTER)\nG1 X2');
+ const moves=p.records.filter(r=>r.kind==='cut');
+ assert.equal(moves.length,2);assert.equal(moves[0].adjusted,true);assert.equal(moves[1].adjusted,false);
+});
 test('extreme coordinates and arc radii fail before rendering',()=>{
  assert.throws(()=>program('G1 X1000001'),/display range/);
  assert.throws(()=>program('G3 X0 Y0 I1000001 J0'),/display range/);

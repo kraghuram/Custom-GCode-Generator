@@ -24,6 +24,8 @@ Open <http://127.0.0.1:8765>. Choose a STEP file, select material and machining 
 
 Clearance targets are editable diameters, not radial allowances: defaults add 0.24 mm to Ø4 and 0.3 mm to Ø14. Legacy nominal Ø4.1 and Ø14.3 inputs use the same 4.24 and 14.3 targets; clearance is not added twice. Only these recognized circular hole families are adjusted. Other features retain their CAD dimensions. A hole that is too small for the selected cutter is rejected explicitly.
 
+For an aluminum noncircular internal contour, PlateCAM first tries the 5 mm cutter when its overall size allows it. If the actual shape has narrow strokes or necks that prevent a valid 5 mm offset, it automatically falls back to the 4 mm cutter. Only when the 4 mm cutter also cannot fit does PlateCAM minimally enlarge the opening outward in 0.05 mm increments. The generated preview marks every adjusted boundary in orange and reports the enlargement per side. Generation still fails if the adjustment would cross the outer boundary, collide with another opening, or require more than one 4 mm cutter radius of enlargement.
+
 ## Material and tool rules
 
 | Operation | Wood | Polycarbonate | Aluminum |
@@ -32,7 +34,7 @@ Clearance targets are editable diameters, not radial allowances: defaults add 0.
 | Contours up to 5.02 mm | 4 mm | 4 mm | 4 mm |
 | Contours larger than 5.02 mm | 4 mm | 4 mm | 5 mm |
 
-Classification uses **nominal CAD diameter** for circles and the **smaller XY bounding dimension** for noncircular boundaries. Aluminum uses the largest cutter with at least 0.02 mm diametral path clearance, so recognized bearing holes use 5 mm while true bores up to 5 mm remain on 4 mm. Narrower necks may make an offset impossible, in which case the planner rejects it. Internal corners are limited by the chosen cutter radius.
+Classification uses **nominal CAD diameter** for circles and the **smaller XY bounding dimension** for noncircular boundaries. Aluminum uses the largest cutter with at least 0.02 mm diametral path clearance, so recognized bearing holes use 5 mm while true bores up to 5 mm remain on 4 mm. A noncircular opening that passes this overall-size check but has narrower local geometry falls back from 5 mm to 4 mm before any automatic enlargement is considered. Internal corners are limited by the chosen cutter radius.
 
 WCP-1513 is modeled as a true 4.000 mm cutter (T1/H1 by default); WCP-1514 is a true 5.000 mm cutter (T2/H2). Programs are split by cutter, only when used. Wood and polycarbonate produce a single 4 mm file containing bores, inner contours, then outer profiles. Aluminum produces a 4 mm file and, where needed, a separate 5 mm file. Within each file, inner cuts precede outer cuts; every part remains screw-held. Export removes an obsolete 5 mm program for the same source stem if the new recipe no longer uses that tool, leaving other jobs untouched.
 
@@ -86,7 +88,7 @@ Limits: 2,000 saved web edges and 600 raw candidate regions per plate.
 
 ## Stock, zero and workholding
 
-Rotate the entire layout by 90° if X bounds exceed Y, preserving all part placements. The **Extra X / Extra Y** controls independently choose the total stock added to each dimension, in inches. Both default to 0.5 inch (12.7 mm total, 6.35 mm per side), and either may be set to zero. The layout stays centered: half the selected allowance is placed on each side. For example, Extra X = 0.5 inch and Extra Y = 0.25 inch adds 12.7 mm to X and 6.35 mm to Y. Stock dimensions, part coordinates, and emitted paths all use these allowances. Outer cutter paths can extend beyond the stock edges at small allowances; check travel and workholding. JSON recipes use `stock_extra_x` and `stock_extra_y` in **millimeters**, each defaulting to 12.7. Legacy `margin` recipes (millimeters per side) are converted to the new axis allowances; an explicit axis allowance takes precedence. G54 zero is the stock front-left corner at the stock top; +Y points to the rear. Parts must share a top plane and match the selected 3.175 mm or 6.35 mm thickness within 0.005 mm.
+PlateCAM identifies the axis matching the selected stock thickness and automatically rotates it to Z. It then rotates the entire XY layout by 90° if X bounds exceed Y, preserving all part placements. The **Extra X / Extra Y** controls independently choose the total stock added to each dimension, in inches. Both default to 0.5 inch (12.7 mm total, 6.35 mm per side), and either may be set to zero. The layout stays centered: half the selected allowance is placed on each side. For example, Extra X = 0.5 inch and Extra Y = 0.25 inch adds 12.7 mm to X and 6.35 mm to Y. Stock dimensions, part coordinates, and emitted paths all use these allowances. Outer cutter paths can extend beyond the stock edges at small allowances; check travel and workholding. JSON recipes use `stock_extra_x` and `stock_extra_y` in **millimeters**, each defaulting to 12.7. Legacy `margin` recipes (millimeters per side) are converted to the new axis allowances; an explicit axis allowance takes precedence. G54 zero is the stock front-left corner at the stock top; +Y points to the rear. Parts must share one thickness axis and match the selected 3.175 mm or 6.35 mm thickness within 0.005 mm.
 
 Secure stock before boring. The optional pause after bores stops the spindle and retracts with M0 so screws can be installed through selected completed holes. Retain each finished part and keep screw heads clear of cutting paths and travel. Contours leave inner slugs; arrange their retention/removal. Fixture, screw-head, holder and travel-limit collision checks are not modeled.
 
@@ -99,7 +101,7 @@ Open <http://127.0.0.1:8765/viewer>, select **NGC toolpath viewer** in the app h
 For an offline version, open `output/viewer.html` in a browser. It includes both generated TopPlate programs, and **Open .ngc** can load your original Fusion file or another supported numeric milling program directly from disk. This standalone file needs no Python, LinuxCNC, internet connection, or running local server. Regenerate it with the command-line export to update its embedded programs. NGC files are treated as data and are never executed or sent to a CNC.
 
 - **Top XY / 3D orbit** switch views. Drag to rotate, Shift-drag to pan, and scroll to zoom. **Fit view** resets zoom/pan.
-- Rapid moves are amber, feed/cutting moves green, and helices or descending ramps blue. The checkboxes control visibility.
+- Rapid moves are amber, feed/cutting moves green, helices or descending ramps blue, and automatically enlarged opening paths orange. The checkboxes control visibility.
 - **Play tool movement** above the view starts animation; the lower Play button does the same. A large labeled crosshair marks the tool tip. Bright colored paths show completed movement; faint paths show the rest of the program. **Step** and the slider advance the marker and matching source highlight.
 - **Go to line** positions the marker at a requested file line (for example, `200`) or a numbered G-code block (for example, `N400` in a Fusion program). It brings an off-screen target back into view. Clicking a source line also jumps to it. Editing the target pauses playback and preserves the typed value until you submit it. Invalid targets show an explanation. M0/M1 stop playback; Play resumes it. Optional M1 is always shown as a stop in this viewer.
 - **Z scale** defaults to actual dimensions; 5× and 10× exaggeration help inspect shallow cuts. **Tool Ø** affects only the displayed tip ring. NGC usually does not contain the tool's physical diameter.
@@ -117,9 +119,9 @@ Node is only required for developer tests, not for using the viewer. The UI regr
 
 ## Supported geometry
 
-Flat, constant-section solids already parallel to XY with straight/circular edges and through cuts. Multiple parts retain their relative placement; no nesting or rearrangement is performed. Parts require separation greater than the larger selected outer cutter diameter plus 0.01 mm. Noncircular openings must admit one continuous inward cutter offset.
+Flat, constant-section solids with straight, circular, or B-spline edges and through cuts. The shared thickness axis may be X, Y, or Z and is automatically oriented to Z. Multiple parts retain their relative placement; no nesting or rearrangement is performed. Parts require separation greater than the larger selected outer cutter diameter plus 0.01 mm. Noncircular openings must admit one continuous inward cutter offset.
 
-Blind pockets, countersinks, side holes, chamfers, spline edges, wrong thickness, and holes too small for the cutter are rejected. Circular paths use analytic G3 arcs; noncircular curved boundaries are discretized at 0.015 mm deflection. No facing, pocket clearing, tabs or probing is implemented.
+Blind pockets, countersinks, side holes, chamfers, unsupported curve types, wrong thickness, and holes too small for the cutter are rejected. Circular paths use analytic G3 arcs; B-spline and other supported noncircular boundaries are discretized at 0.015 mm deflection. No facing, pocket clearing, tabs or probing is implemented.
 
 ## Command-line export and tests
 

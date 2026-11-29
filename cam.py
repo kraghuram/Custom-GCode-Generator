@@ -230,6 +230,67 @@ def offset(wire, radius, outside):
     return [[float(x), float(y)] for x, y in buffered.exterior.coords]
 
 
+def cutter_path_covers_boundary(source, path, radius):
+    """True when the cutter reaches the complete requested contour boundary."""
+    path_polygon = Polygon(path)
+    path_bounds = path_polygon.bounds
+    source_bounds = source.bounds
+    path_width = path_bounds[2] - path_bounds[0]
+    path_height = path_bounds[3] - path_bounds[1]
+    source_width = source_bounds[2] - source_bounds[0]
+    source_height = source_bounds[3] - source_bounds[1]
+    # A valid contour may collapse across one narrow dimension to make a slot.
+    # Reject it only when both dimensions collapse, which means the offset kept
+    # a tiny fragment and lost the rest of a branched shape such as a letter E.
+    collapsed = (path_width < source_width * 0.25 and
+                 path_height < source_height * 0.25)
+    swept = path_polygon.exterior.buffer(
+        radius, quad_segs=16, join_style='round')
+    uncovered = source.difference(swept).area
+    compactness = 4 * math.pi * source.area / (source.length ** 2)
+    # Rounded cutters intentionally leave the sharp corners of compact
+    # openings. Low-compactness glyphs are different: a high uncovered area
+    # means an arm or branch of the letter disappeared from the offset.
+    incomplete_branch = (compactness < 0.6 and
+                         uncovered > source.area * 0.25)
+    return not collapsed and not incomplete_branch
+
+
+def adjustable_inner_contour(wire, radius):
+    """Return cutter path, adjusted boundary, and outward enlargement."""
+    source = Polygon(wire_points(wire))
+    try:
+        path = offset(wire, radius, False)
+        if cutter_path_covers_boundary(source, path, radius):
+            return path, None, 0.0
+    except ValueError:
+        pass
+    if not source.is_valid or source.is_empty:
+        raise ValueError('Contour cannot be offset reliably for this cutter; narrow or split feature')
+    for step in range(1, int(math.ceil(radius / 0.05)) + 1):
+        enlargement = step * 0.05
+        expanded = source.buffer(enlargement, quad_segs=16, join_style='round')
+        center = expanded.buffer(-radius, quad_segs=16, join_style='round')
+        if (center.geom_type != 'Polygon' or center.is_empty or
+                not center.is_valid or len(center.interiors) != 0 or
+                center.area <= 0.0001):
+            continue
+        swept = center.exterior.buffer(radius, quad_segs=16,
+                                       join_style='round')
+        path = [[float(x), float(y)] for x, y in center.exterior.coords]
+        if not cutter_path_covers_boundary(source, path, radius):
+            continue
+        machined = source.union(swept)
+        if (machined.geom_type != 'Polygon' or machined.is_empty or
+                not machined.is_valid or len(machined.interiors) != 0):
+            continue
+        boundary = [[float(x), float(y)]
+                    for x, y in machined.exterior.coords]
+        return path, boundary, enlargement
+    raise ValueError(
+        'Contour remains too narrow or split after safe automatic enlargement')
+
+
 def circle_info(wire):
     edges = wire.Edges()
     if not edges or any(e.geomType() != 'CIRCLE' for e in edges):
@@ -250,6 +311,21 @@ def load_model(path, c):
     solids = model.Solids()
     if not solids or any(not s.isValid() for s in solids):
         raise ValueError('STEP must contain valid solid plate parts')
+    b = model.BoundingBox()
+    thickness_axes = [axis for axis, span in enumerate((b.xlen, b.ylen, b.zlen))
+                      if abs(span - c['thickness']) <= 0.005]
+    if 2 in thickness_axes:
+        thickness_axis = 2
+    elif len(thickness_axes) == 1:
+        thickness_axis = thickness_axes[0]
+    else:
+        raise ValueError(
+            f'All parts must share one {c["thickness"]:g} mm thickness axis; '
+            f'STEP bounds are {b.xlen:.3f} × {b.ylen:.3f} × {b.zlen:.3f} mm')
+    if thickness_axis == 0:
+        model = model.rotate((0, 0, 0), (0, 1, 0), 90)
+    elif thickness_axis == 1:
+        model = model.rotate((0, 0, 0), (1, 0, 0), 90)
     b = model.BoundingBox()
     rotated = b.xlen > b.ylen + 1e-6
     if rotated:
@@ -274,8 +350,12 @@ def load_model(path, c):
         if len(faces) != 1:
             raise ValueError('Each plate needs one continuous, flat top face')
         top = faces[0]
-        if any(e.geomType() not in ('LINE', 'CIRCLE') for w in top.Wires() for e in w.Edges()):
-            raise ValueError('Version 1 supports straight and circular edges; spline edges are unsupported')
+        unsupported = {e.geomType() for w in top.Wires() for e in w.Edges()
+                       if e.geomType() not in ('LINE', 'CIRCLE', 'BSPLINE')}
+        if unsupported:
+            raise ValueError(
+                f'Unsupported edge geometry: {", ".join(sorted(unsupported))}; '
+                f'use straight, circular, or B-spline edges')
         # Reject pockets, countersinks, side holes, chamfers, and hidden undercuts.
         extrusion = cq.Solid.extrudeLinear(top.outerWire(), top.innerWires(), cq.Vector(0, 0, -c['thickness']))
         missing = extrusion.cut(solid).Volume()
@@ -372,16 +452,97 @@ def build_plan(path, settings=None):
                 features.append(feature)
                 (bores if is_bore else inner_paths).append(feature)
             else:
-                opening_solids.append((ident, cq.Solid.extrudeLinear(wire, [], cq.Vector(0,0,-c['thickness']))))
                 size = contour_size(wire)
                 tool = contour_tool(c, size)
-                pts = offset(wire, tool/2, False)
+                pts = adjusted_boundary = None
+                enlargement = 0.0
+                if tool == 5:
+                    try:
+                        pts = offset(wire, tool/2, False)
+                        if not cutter_path_covers_boundary(
+                                Polygon(wire_points(wire)), pts, tool/2):
+                            pts = None
+                            tool = 4
+                    except ValueError:
+                        tool = 4
+                if pts is None:
+                    pts, adjusted_boundary, enlargement = adjustable_inner_contour(
+                        wire, tool/2)
+                opening_wire = wire
+                if adjusted_boundary is not None:
+                    opening_wire = cq.Wire.makePolygon(
+                        [cq.Vector(x, y, 0) for x, y in adjusted_boundary[:-1]],
+                        close=True)
+                removed = cq.Solid.extrudeLinear(
+                    opening_wire, [], cq.Vector(0,0,-c['thickness']))
+                if removed.cut(blank).Volume() > 0.0001:
+                    raise ValueError(
+                        f'{ident}: automatic cutter-clearance enlargement crosses the outer boundary')
+                opening_solids.append((ident, removed))
                 if signed_area(pts) < 0:
                     pts = list(reversed(pts))
                 feature = dict(id=ident, part=n, nominal=None, target=None,
-                               points=pts, kind='inner_contour', tool=tool, size=size)
+                               points=pts, kind='inner_contour', tool=tool, size=size,
+                               source_boundary=wire_points(wire))
+                if adjusted_boundary is not None:
+                    feature.update(adjusted=True,
+                                   original_boundary=wire_points(wire),
+                                   adjusted_boundary=adjusted_boundary,
+                                   enlargement_mm=enlargement)
                 features.append(feature)
                 inner_paths.append(feature)
+        # Keep adjacent, aligned pieces of narrow lettering on one cutter. A
+        # compact letter such as R can otherwise remain on 5 mm while the
+        # neighboring letters correctly fall back to 4 mm.
+        part_contours = [f for f in inner_paths
+                         if f['part'] == n and f['kind'] == 'inner_contour']
+        narrow = [f for f in part_contours
+                  if f['tool'] == 4 and f.get('adjusted')]
+        if c['material'] == 'aluminum' and narrow:
+            for feature in part_contours:
+                if feature['tool'] != 5:
+                    continue
+                source = Polygon(feature['source_boundary'])
+                bounds = source.bounds
+                grouped = False
+                for neighbor in narrow:
+                    other = Polygon(neighbor['source_boundary'])
+                    ob = other.bounds
+                    aligned = ((abs(bounds[0]-ob[0]) < 0.1 and
+                                abs(bounds[2]-ob[2]) < 0.1) or
+                               (abs(bounds[1]-ob[1]) < 0.1 and
+                                abs(bounds[3]-ob[3]) < 0.1))
+                    if aligned and source.distance(other) <= 5:
+                        grouped = True
+                        break
+                if not grouped:
+                    continue
+                wire = cq.Wire.makePolygon(
+                    [cq.Vector(x, y, 0)
+                     for x, y in feature['source_boundary'][:-1]], close=True)
+                pts, adjusted_boundary, enlargement = adjustable_inner_contour(
+                    wire, 2)
+                if signed_area(pts) < 0:
+                    pts = list(reversed(pts))
+                feature.update(tool=4, points=pts)
+                if adjusted_boundary is not None:
+                    feature.update(adjusted=True,
+                                   original_boundary=feature['source_boundary'],
+                                   adjusted_boundary=adjusted_boundary,
+                                   enlargement_mm=enlargement)
+                    opening_wire = cq.Wire.makePolygon(
+                        [cq.Vector(x, y, 0)
+                         for x, y in adjusted_boundary[:-1]], close=True)
+                    removed = cq.Solid.extrudeLinear(
+                        opening_wire, [], cq.Vector(0,0,-c['thickness']))
+                    if removed.cut(blank).Volume() > 0.0001:
+                        raise ValueError(
+                            f'{feature["id"]}: automatic cutter-clearance '
+                            'enlargement crosses the outer boundary')
+                    opening_solids = [
+                        (ident, removed) if ident == feature['id']
+                        else (ident, opening)
+                        for ident, opening in opening_solids]
         openings = [(ident, opening, opening.BoundingBox()) for ident, opening in opening_solids]
         for i, (ident, opening, a) in enumerate(openings):
             for other_id, other, b in openings[i+1:]:
@@ -464,6 +625,7 @@ def build_plan(path, settings=None):
         bores.remove(f)
         ordered.append(f)
         current = f['center']
+    adjusted_features = [f for f in inner_paths if f.get('adjusted')]
     return dict(source=Path(path).name, settings=c, stock=stock, features=features,
                 outlines=outlines, bores=ordered, inner=inner_paths, outer=outer_paths, lightening=lightening,
                 rib_anchors=rib_anchors,
@@ -482,6 +644,10 @@ def build_plan(path, settings=None):
                        f'{lightening["skipped_regions"]} regions were kept solid because they enclose an unconnected island, are too small, or cannot be machined reliably. '
                        'The span and redundant-attachment checks are geometric safeguards, not load analysis; review and edit the web before machining.']
                       if lightening['enabled'] else []),
+                    *([f'{len(adjusted_features)} internal contours were enlarged by up to '
+                       f'{max(f["enlargement_mm"] for f in adjusted_features):g} mm per side '
+                       f'to admit the selected cutter; orange preview boundaries mark every adjustment.']
+                      if adjusted_features else []),
                     (f'{c["material"].title()}: enter at final depth, then cut each contour once at constant Z.'
                      if c['material'] != 'aluminum' else
                     f'Aluminum: 4 mm contours use {c["aluminum_passes4"]} depth passes and '
@@ -587,6 +753,10 @@ class Program:
         if f.get('generated'):
             self.add(f'({f["id"]} AUTOMATIC RIB LIGHTENING THROUGH CUT SIZE {fmt(f["opening_size"])} CORNER R{fmt(f["corner_radius"])} MM)')
         self.add(f'(PART {f["part"]} {f["kind"].upper()})')
+        if f.get('adjusted'):
+            self.add(
+                f'(ADJUSTED OPENING {f["id"]} ENLARGED '
+                f'{fmt(f["enlargement_mm"])} MM PER SIDE)')
         self.start(points[0])
         depth = cutting_depth(self.c)
         if self.c['material'] != 'aluminum':

@@ -240,6 +240,65 @@ class CAMTests(unittest.TestCase):
         self.assertNotIn('CONTOUR DEPTH ',program)
         validate_program(program,plan['stock'],6.35,2)
 
+    def test_spline_edge_plate_generates_sampled_contour(self):
+        v = cq.Vector
+        wire = cq.Wire.assembleEdges([
+            cq.Edge.makeLine(v(-30,-20,0),v(30,-20,0)),
+            cq.Edge.makeLine(v(30,-20,0),v(30,10,0)),
+            cq.Edge.makeSpline([v(30,10,0),v(20,20,0),v(0,25,0),
+                                v(-20,20,0),v(-30,10,0)]),
+            cq.Edge.makeLine(v(-30,10,0),v(-30,-20,0)),
+        ])
+        part = cq.Solid.extrudeLinear(wire,[],v(0,0,6.35))
+        plan = self.model_plan(part, {'material':'polycarbonate','thickness':6.35})
+        self.assertGreater(len(plan['outlines'][0]['outer']),20)
+        self.assertGreater(len(plan['outer'][0]['points']),20)
+        program = next(iter(generate(plan).values()))
+        self.assertIn('SINGLE FULL-DEPTH CONTOUR 6.35 MM',program)
+        validate_program(program,plan['stock'],6.35,2)
+
+    def test_narrow_internal_contour_is_enlarged_and_flagged(self):
+        part = cq.Workplane('XY').rect(40,60).extrude(3.175)
+        part = (part.faces('>Z').workplane().rect(3,16)
+                .cutThruAll().val())
+        plan = self.model_plan(part, {'material':'aluminum'})
+        adjusted = [f for f in plan['inner'] if f.get('adjusted')]
+        self.assertEqual(len(adjusted),1)
+        self.assertEqual(adjusted[0]['tool'],4)
+        self.assertGreater(adjusted[0]['enlargement_mm'],0)
+        self.assertTrue(adjusted[0]['original_boundary'])
+        self.assertTrue(adjusted[0]['adjusted_boundary'])
+        self.assertTrue(any('orange preview boundaries' in note
+                            for note in plan['notes']))
+        program = next(iter(generate(plan).values()))
+        self.assertIn('(ADJUSTED OPENING P1-H1 ENLARGED ',program)
+        validate_program(program,plan['stock'],3.175,2)
+
+    def test_narrow_letter_path_covers_the_complete_shape(self):
+        letter = [(0,0),(16,0),(16,3),(3,3),(3,6),(13,6),
+                  (13,9),(3,9),(3,12),(16,12),(16,15),(0,15)]
+        part = cq.Workplane('XY').rect(40,60).extrude(3.175)
+        part = (part.faces('>Z').workplane()
+                .polyline([(x-8,y-7.5) for x,y in letter]).close()
+                .cutThruAll().val())
+        plan = self.model_plan(part, {'material':'aluminum'})
+        feature = plan['inner'][0]
+        xs = [point[0] for point in feature['points']]
+        ys = [point[1] for point in feature['points']]
+        self.assertEqual(feature['tool'],4)
+        self.assertTrue(feature.get('adjusted'))
+        self.assertGreater(max(xs)-min(xs),10)
+        self.assertGreater(max(ys)-min(ys),10)
+
+    def test_vertical_plate_is_automatically_oriented_to_xy(self):
+        vertical = (cq.Workplane('XY').rect(30,60).extrude(3.175).val()
+                    .rotate((0,0,0),(1,0,0),90))
+        plan = self.model_plan(vertical, {'material':'wood','thickness':3.175})
+        self.assertAlmostEqual(plan['stock']['part_x'],30,places=4)
+        self.assertAlmostEqual(plan['stock']['part_y'],60,places=4)
+        program = next(iter(generate(plan).values()))
+        validate_program(program,plan['stock'],3.175,2)
+
     def test_material_feed_defaults_and_legacy_overrides(self):
         wood = config()
         aluminum = config({'material':'aluminum'})
@@ -336,7 +395,7 @@ class CAMTests(unittest.TestCase):
                 config(values)
 
     def test_non_prismatic_and_wrong_thickness_rejected(self):
-        with self.assertRaisesRegex(ValueError,'selected 3.175'):
+        with self.assertRaisesRegex(ValueError,'3.175 mm thickness axis'):
             self.model_plan(cq.Workplane('XY').rect(30,60).extrude(6).val())
         with self.assertRaisesRegex(ValueError,'3.175 mm.*6.35 mm'):
             config({'thickness':5})

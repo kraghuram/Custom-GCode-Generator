@@ -9,7 +9,7 @@
     const lines = text.replace(/\r/g,'').split('\n');
     if (text.length > 12000000 || lines.length > 250000) throw Error('File exceeds viewer size limit.');
     let position=[null,null,null], scale=null, absolute=true, arcAbsolute=false;
-    let plane=17, motion=0, feed=null, frame=54, moved=false, commentDepth=0, pointCount=0;
+    let plane=17, motion=0, feed=null, frame=54, moved=false, commentDepth=0, pointCount=0, adjusted=false;
     const records=[], warnings=[], bounds={min:[Infinity,Infinity,Infinity],max:[-Infinity,-Infinity,-Infinity]};
     let omitted=0, machineMoves=0, toolChanges=0;
     const fail=(line,msg)=>{throw Error(`Line ${line}: ${msg}`);};
@@ -27,14 +27,17 @@
       return full ? (cw?-TAU:TAU) : angle;
     }
     for(let row=0;row<lines.length;row++) {
-      const line=row+1; let code='';
+      const line=row+1; let code='',comments='';
       for(const ch of lines[row]) {
         if(ch==='('){commentDepth++;continue;}
         if(ch===')'){if(!commentDepth)fail(line,'Unmatched comment terminator.');commentDepth--;continue;}
-        if(commentDepth)continue;
+        if(commentDepth){comments+=ch;continue;}
         if(ch===';')break;
         code+=ch;
       }
+      comments=comments.toUpperCase();
+      if(/^(?:PART |BORE |2D CONTOUR )/.test(comments))adjusted=false;
+      if(comments.includes('ADJUSTED OPENING '))adjusted=true;
       code=code.toUpperCase().replace(/\s/g,'');
       if(!code || code==='%')continue;
       if(/[\[\]#]/.test(code)||/^O/.test(code))fail(line,'Expressions, parameters and subprograms are not supported.');
@@ -152,7 +155,7 @@
           if(distance(start,end)>1e-10||arc) {
             const zChange=Math.abs(end[2]-start[2])>1e-8;
             const xyChange=Math.hypot(end[0]-start[0],end[1]-start[1])>1e-8;
-            add({line,kind:motion===0?'rapid':(arc?.helical||zChange&&xyChange?'ramp':'cut'),points,feed,motion,arc});
+            add({line,kind:motion===0?'rapid':(arc?.helical||zChange&&xyChange?'ramp':'cut'),points,feed,motion,arc,adjusted});
           }
         }
       }
