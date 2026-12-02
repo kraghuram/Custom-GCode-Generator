@@ -11,8 +11,8 @@ from shapely.geometry import Polygon
 
 DEFAULTS = dict(
     material='wood', extra_depth_enabled=False,
-    aluminum_passes4=3, aluminum_passes5=2,
-    thickness=3.175, stock_extra_x=12.7, stock_extra_y=12.7,
+    aluminum_passes4=None, aluminum_passes5=None,
+    thickness=None, stock_extra_x=12.7, stock_extra_y=12.7,
     breakthrough=0.20, clearance=15.0,
     approach=1.0, bore_feed4=1524.0, contour_feed4=1524.0, contour_feed5=1000.0, plunge=300.0,
     rpm4=22000, rpm5=22000, tool4=1, tool5=2,
@@ -117,6 +117,8 @@ def config(values=None):
             if not isinstance(v, bool):
                 raise ValueError(f'{k} must be true or false')
             continue
+        if k in ('thickness', 'aluminum_passes4', 'aluminum_passes5') and v is None:
+            continue
         label = {'stock_extra_x':'Extra stock X', 'stock_extra_y':'Extra stock Y'}.get(k,k)
         if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
             raise ValueError(f'{label} must be a finite number')
@@ -125,19 +127,20 @@ def config(values=None):
         if k not in ('machine_retract', 'breakthrough', 'stock_extra_x', 'stock_extra_y',
                      'star_rotation_deg') and v <= 0:
             raise ValueError(f'{k} must be positive')
-    if all(abs(c['thickness'] - supported) > 1e-8 for supported in (3.175, 6.35)):
-        raise ValueError('Stock thickness must be 3.175 mm (1/8 inch) or 6.35 mm (1/4 inch)')
+    if c['thickness'] is not None and not 0.1 <= c['thickness'] <= 50:
+        raise ValueError('Stock thickness must be between 0.1 and 50 mm')
     if not 0 <= c['breakthrough'] <= 1:
         raise ValueError('Breakthrough must be between 0 and 1 mm')
     if c['clearance'] <= c['approach']:
         raise ValueError('Clearance must be above approach height')
     for k in ('rpm4', 'rpm5', 'tool4', 'tool5', 'aluminum_passes4',
               'aluminum_passes5', 'rib_layout_version'):
-        if int(c[k]) != c[k]:
+        if c[k] is not None and int(c[k]) != c[k]:
             raise ValueError(f'{k} must be an integer')
     if c['tool4'] == c['tool5']:
         raise ValueError('Use distinct tool numbers for the two cutters')
-    if c['aluminum_passes4'] > 50 or c['aluminum_passes5'] > 50:
+    if any(c[k] is not None and c[k] > 50
+           for k in ('aluminum_passes4', 'aluminum_passes5')):
         raise ValueError('Use at most 50 aluminum contour passes per cutter')
     if not 1 <= c['lightening_target_reduction'] <= 90:
         raise ValueError('Lightening target reduction must be between 1 and 90 percent')
@@ -306,22 +309,54 @@ def circle_info(wire):
     return centers[0], radii[0] * 2
 
 
+def detect_plate_thickness(solids, requested=None):
+    """Return the shared axis and thickness of axis-aligned plate solids."""
+    spans = []
+    for solid in solids:
+        bounds = solid.BoundingBox()
+        spans.append((bounds.xlen, bounds.ylen, bounds.zlen))
+    candidates = []
+    for axis in range(3):
+        values = [dimensions[axis] for dimensions in spans]
+        thickness = sum(values) / len(values)
+        shared = max(values) - min(values) <= 0.005
+        thinnest = all(value <= min(dimensions[i] for i in range(3)
+                                    if i != axis) + 0.005
+                       for value, dimensions in zip(values, spans))
+        if shared and thinnest:
+            candidates.append((thickness, axis))
+    if requested is not None:
+        candidates = [item for item in candidates
+                      if abs(item[0] - requested) <= 0.005]
+    if not candidates:
+        detail = ', '.join(
+            f'{x:.3f} × {y:.3f} × {z:.3f} mm' for x, y, z in spans)
+        if requested is not None:
+            raise ValueError(
+                f'All parts must share the requested {requested:g} mm '
+                f'thickness axis; part bounds: {detail}')
+        raise ValueError(
+            'STEP parts must share one axis-aligned plate thickness; '
+            f'part bounds: {detail}')
+    thickness, axis = min(candidates)
+    return axis, thickness
+
+
+def apply_detected_thickness(c, thickness):
+    c['thickness'] = round(thickness, 6)
+    if c['aluminum_passes4'] is None:
+        c['aluminum_passes4'] = max(1, math.ceil(thickness / 1.1))
+    if c['aluminum_passes5'] is None:
+        c['aluminum_passes5'] = max(1, math.ceil(thickness / 1.6))
+
+
 def load_model(path, c):
     model = cq.importers.importStep(str(path)).val()
     solids = model.Solids()
     if not solids or any(not s.isValid() for s in solids):
         raise ValueError('STEP must contain valid solid plate parts')
-    b = model.BoundingBox()
-    thickness_axes = [axis for axis, span in enumerate((b.xlen, b.ylen, b.zlen))
-                      if abs(span - c['thickness']) <= 0.005]
-    if 2 in thickness_axes:
-        thickness_axis = 2
-    elif len(thickness_axes) == 1:
-        thickness_axis = thickness_axes[0]
-    else:
-        raise ValueError(
-            f'All parts must share one {c["thickness"]:g} mm thickness axis; '
-            f'STEP bounds are {b.xlen:.3f} × {b.ylen:.3f} × {b.zlen:.3f} mm')
+    thickness_axis, thickness = detect_plate_thickness(solids, c['thickness'])
+    apply_detected_thickness(c, thickness)
     if thickness_axis == 0:
         model = model.rotate((0, 0, 0), (0, 1, 0), 90)
     elif thickness_axis == 1:

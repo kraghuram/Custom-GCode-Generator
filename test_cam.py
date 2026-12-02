@@ -308,7 +308,7 @@ class CAMTests(unittest.TestCase):
         self.assertEqual((aluminum['bore_feed4'],aluminum['contour_feed4'],aluminum['contour_feed5']),
                          (1524,300,600))
         self.assertEqual((aluminum['aluminum_passes4'],aluminum['aluminum_passes5']),
-                         (3,2))
+                         (None,None))
         self.assertEqual((polycarbonate['bore_feed4'],polycarbonate['contour_feed4'],
                           polycarbonate['contour_feed5']),(1524,1524,1000))
         legacy = config({'material':'aluminum','feed4':800,'feed5':700,'contour_feed4':350})
@@ -327,10 +327,8 @@ class CAMTests(unittest.TestCase):
     def test_emitted_feeds_are_independent_for_bores_and_both_contour_tools(self):
         for material in ('wood','polycarbonate','aluminum'):
             for overrides in ({}, {'bore_feed4':900,'contour_feed4':275,'contour_feed5':575}):
-                settings = config({'material':material,**overrides})
-                plan = dict(self.plan,settings=settings)
-                if material == 'aluminum':
-                    plan = build_plan(SAMPLE,settings)
+                plan = build_plan(SAMPLE, {'material':material,**overrides})
+                settings = plan['settings']
                 for name,program in generate(plan).items():
                     tool = 5 if '_5mm_' in name else 4
                     kind = None
@@ -394,11 +392,30 @@ class CAMTests(unittest.TestCase):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 config(values)
 
-    def test_non_prismatic_and_wrong_thickness_rejected(self):
-        with self.assertRaisesRegex(ValueError,'3.175 mm thickness axis'):
-            self.model_plan(cq.Workplane('XY').rect(30,60).extrude(6).val())
-        with self.assertRaisesRegex(ValueError,'3.175 mm.*6.35 mm'):
-            config({'thickness':5})
+    def test_detected_thickness_and_automatic_aluminum_passes(self):
+        part = cq.Workplane('XY').rect(30,60).extrude(1.5).val()
+        plan = self.model_plan(part, {'material':'aluminum'})
+        self.assertAlmostEqual(plan['settings']['thickness'],1.5)
+        self.assertEqual((plan['settings']['aluminum_passes4'],
+                          plan['settings']['aluminum_passes5']), (2,1))
+        program = next(v for k,v in generate(plan).items() if '_5mm_' in k)
+        self.assertEqual(program.count('(CONTOUR DEPTH '),1)
+        validate_program(program,plan['stock'],1.5,2.5)
+        overridden = self.model_plan(
+            part, {'material':'aluminum','aluminum_passes5':2})
+        self.assertEqual(overridden['settings']['aluminum_passes5'],2)
+        program = next(v for k,v in generate(overridden).items()
+                       if '_5mm_' in k)
+        self.assertEqual(program.count('(CONTOUR DEPTH '),2)
+
+    def test_non_prismatic_mixed_and_requested_thickness_rejected(self):
+        with self.assertRaisesRegex(ValueError,'requested 5 mm'):
+            self.model_plan(cq.Workplane('XY').rect(30,60).extrude(6).val(),
+                            {'thickness':5})
+        a = cq.Workplane('XY').rect(20,40).extrude(1.5).val()
+        b = cq.Workplane('XY').center(50,0).rect(20,40).extrude(2).val()
+        with self.assertRaisesRegex(ValueError,'share one.*thickness'):
+            self.model_plan(cq.Compound.makeCompound([a,b]))
         pocket = cq.Workplane('XY').rect(30,60).extrude(3.175)
         pocket = pocket.faces('>Z').workplane().circle(5).cutBlind(-1).val()
         with self.assertRaisesRegex(ValueError,'constant-section'):
