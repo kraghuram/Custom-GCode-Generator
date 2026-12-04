@@ -121,6 +121,16 @@ class CAMTests(unittest.TestCase):
         destination.mkdir(parents=True,exist_ok=True)
         (destination/'validation.json').write_text(json.dumps(results,indent=2)+'\n')
 
+    def test_aluminum_can_force_all_contours_to_four_mm(self):
+        plan = build_plan(
+            SAMPLE, {'material':'aluminum','contour_tools':'4'})
+        self.assertTrue(all(f['tool'] == 4
+                            for f in plan['inner'] + plan['outer']))
+        files = generate(plan)
+        self.assertEqual(len(files),1)
+        self.assertIn('_4mm_',next(iter(files)))
+        self.assertTrue(all(f['tool'] == 4 for f in plan['features']))
+
     def model_plan(self, shape, settings=None):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder)/'test.step'
@@ -451,6 +461,7 @@ class CAMTests(unittest.TestCase):
     def test_invalid_settings_rejected(self):
         for values in ({'feed4':0},{'feed4':float('nan')},{'breakthrough':-1},
                        {'clearance':.5},{'tool5':1},{'rpm4':22.5}, {'material':'steel'},
+                       {'contour_tools':'5'}, {'material':'wood','contour_tools':'4_and_5'},
                        {'extra_depth_enabled':'false'}, {'aluminum_passes':3.5},
                        {'aluminum_passes':51}, {'aluminum_passes4':3.5},
                        {'aluminum_passes5':51}):

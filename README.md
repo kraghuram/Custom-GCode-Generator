@@ -11,7 +11,7 @@ cd /Users/rkothakota/Documents/ChatGPT/CNC
 ../.venv/bin/python app.py
 ```
 
-Open <http://127.0.0.1:8765>. Choose a STEP file, select material and machining settings, then generate. Changing settings invalidates downloads until you regenerate. `output/preview.html` is a saved wood preview; `output/aluminum/preview.html` demonstrates aluminum routing. The supplied TopPlate sample is the earlier CAD with 4.1/14.3 mm holes; updated nominal 4/14 mm holes are supported and covered by geometry tests. Load your revised STEP to machine its latest geometry.
+Open <http://127.0.0.1:8765>. The three-panel UI keeps machining inputs on the left, the plate preview in the center, and stock/job settings on the right. Choosing a STEP immediately loads a geometry-only preview; select material and cutter settings, then generate reviewed toolpaths and G-code. Changing settings invalidates downloads until you regenerate. `output/preview.html` is a saved wood preview; `output/aluminum/preview.html` demonstrates aluminum routing. The supplied TopPlate sample is the earlier CAD with 4.1/14.3 mm holes; updated nominal 4/14 mm holes are supported and covered by geometry tests.
 
 ## Hole clearance and operation selection
 
@@ -37,6 +37,8 @@ For an aluminum noncircular internal contour, PlateCAM first tries the 5 mm cutt
 Classification uses **nominal CAD diameter** for circles and the **smaller XY bounding dimension** for noncircular boundaries. Aluminum uses the largest cutter with at least 0.02 mm diametral path clearance, so recognized bearing holes use 5 mm while true bores up to 5 mm remain on 4 mm. A noncircular opening that passes this overall-size check but has narrower local geometry falls back from 5 mm to 4 mm before any automatic enlargement is considered. Internal corners are limited by the chosen cutter radius.
 
 WCP-1513 is modeled as a true 4.000 mm cutter (T1/H1 by default); WCP-1514 is a true 5.000 mm cutter (T2/H2). Programs are split by cutter, only when used. Wood and polycarbonate produce a single 4 mm file containing bores, inner contours, then outer profiles. Aluminum produces a 4 mm file and, where needed, a separate 5 mm file. Within each file, inner cuts precede outer cuts; every part remains screw-held. Export removes an obsolete 5 mm program for the same source stem if the new recipe no longer uses that tool, leaving other jobs untouched.
+
+Wood and polycarbonate lock contour selection to **4 mm only**. Aluminum defaults to **4 mm + 5 mm**, but the UI can force every bearing, inner, and outer contour onto the 4 mm cutter. The 5 mm pass control and 5 mm feed/spindle fields are disabled whenever that cutter is not selected.
 
 ## Cutting depth and passes
 

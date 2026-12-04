@@ -10,7 +10,7 @@ from shapely.geometry import Polygon
 
 
 DEFAULTS = dict(
-    material='wood', extra_depth_enabled=False,
+    material='wood', contour_tools='auto', extra_depth_enabled=False,
     aluminum_passes4=None, aluminum_passes5=None,
     thickness=None, stock_extra_x=12.7, stock_extra_y=12.7,
     breakthrough=0.20, clearance=15.0,
@@ -113,6 +113,12 @@ def config(values=None):
             if v not in ('wood', 'aluminum', 'polycarbonate'):
                 raise ValueError('Material must be wood, aluminum, or polycarbonate')
             continue
+        if k == 'contour_tools':
+            if v not in ('auto', '4', '4_and_5'):
+                raise ValueError('Contour tools must be auto, 4, or 4_and_5')
+            if v == '4_and_5' and c['material'] != 'aluminum':
+                raise ValueError('The 5 mm contour cutter is available only for aluminum')
+            continue
         if k in ('pause_after_bores', 'extra_depth_enabled', 'lightening_enabled'):
             if not isinstance(v, bool):
                 raise ValueError(f'{k} must be true or false')
@@ -168,7 +174,9 @@ def contour_tool(c, size):
     # Aluminum uses the largest cutter that fits. True bores at or below 5 mm
     # are assigned to the 4 mm cutter before contour selection; contours also
     # need 0.02 mm diametral clearance for a valid cutter-center path.
-    return 5 if c['material'] == 'aluminum' and size > 5.02 + 1e-6 else 4
+    use_five = (c['material'] == 'aluminum' and
+                c['contour_tools'] != '4')
+    return 5 if use_five and size > 5.02 + 1e-6 else 4
 
 
 def contour_size(wire):

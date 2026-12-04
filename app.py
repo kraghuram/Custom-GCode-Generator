@@ -61,9 +61,13 @@ class Handler(BaseHTTPRequestHandler):
             with tempfile.TemporaryDirectory(prefix='plate-cam-') as folder:
                 path = Path(folder)/name
                 path.write_bytes(raw)
-                plan = build_plan(path, request.get('settings'))
-                files = generate(plan)
-            self.server.generated_files = files
+                preview_only = request.get('preview_only') is True
+                settings = ({'material':'wood','lightening_enabled':False}
+                            if preview_only else request.get('settings'))
+                plan = build_plan(path, settings)
+                files = {} if preview_only else generate(plan)
+            if not preview_only:
+                self.server.generated_files = files
             self.send_bytes(json.dumps(dict(plan=plan, files=files)).encode(), 'application/json')
         except Exception as exc:
             self.send_bytes(json.dumps(dict(error=str(exc))).encode(), 'application/json', 400)
