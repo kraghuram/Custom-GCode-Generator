@@ -249,13 +249,16 @@ def cutter_path_covers_boundary(source, path, radius):
                  path_height < source_height * 0.25)
     swept = path_polygon.exterior.buffer(
         radius, quad_segs=16, join_style='round')
-    uncovered = source.difference(swept).area
     compactness = 4 * math.pi * source.area / (source.length ** 2)
-    # Rounded cutters intentionally leave the sharp corners of compact
-    # openings. Low-compactness glyphs are different: a high uncovered area
-    # means an arm or branch of the letter disappeared from the offset.
-    incomplete_branch = (compactness < 0.6 and
-                         uncovered > source.area * 0.25)
+    convexity = source.area / source.convex_hull.area
+    missing_boundary = source.boundary.difference(swept.buffer(0.001)).length
+    # Rounded cutters intentionally leave sharp corners on compact openings.
+    # For branched, concave glyphs, require the cutter to follow nearly the
+    # complete source boundary so no letter arm can disappear. Long convex
+    # slots remain valid even though their compactness is low.
+    incomplete_branch = (compactness < 0.55 and
+                         convexity < 0.9 and
+                         missing_boundary > source.length * 0.05)
     return not collapsed and not incomplete_branch
 
 

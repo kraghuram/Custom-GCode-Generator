@@ -10,6 +10,7 @@ from unittest.mock import patch
 import cadquery as cq
 import cam
 from cam import DEFAULTS, build_plan, config, generate, signed_area, export, cutting_depth
+from shapely.geometry import LineString, Polygon
 
 ROOT = Path(__file__).resolve().parent
 SAMPLE = ROOT/'examples'/'TopPlate.step'
@@ -289,6 +290,11 @@ class CAMTests(unittest.TestCase):
         self.assertTrue(feature.get('adjusted'))
         self.assertGreater(max(xs)-min(xs),10)
         self.assertGreater(max(ys)-min(ys),10)
+        source = Polygon(feature['source_boundary'])
+        swept = LineString(feature['points']).buffer(
+            feature['tool']/2, quad_segs=16, join_style='round').buffer(.001)
+        missing = source.boundary.difference(swept).length
+        self.assertLessEqual(missing, source.length*.05)
 
     def test_vertical_plate_is_automatically_oriented_to_xy(self):
         vertical = (cq.Workplane('XY').rect(30,60).extrude(3.175).val()
