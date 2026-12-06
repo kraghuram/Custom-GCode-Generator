@@ -62,8 +62,14 @@ class Handler(BaseHTTPRequestHandler):
                 path = Path(folder)/name
                 path.write_bytes(raw)
                 preview_only = request.get('preview_only') is True
-                settings = ({'material':'wood','lightening_enabled':False}
-                            if preview_only else request.get('settings'))
+                if preview_only:
+                    orientation = request.get('stock_orientation', 'long_y')
+                    if orientation not in ('long_y', 'long_x'):
+                        raise ValueError('Invalid preview stock orientation')
+                    settings = {'material':'wood','lightening_enabled':False,
+                                'stock_orientation':orientation}
+                else:
+                    settings = request.get('settings')
                 plan = build_plan(path, settings)
                 files = {} if preview_only else generate(plan)
             if not preview_only:

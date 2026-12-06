@@ -386,6 +386,13 @@ class CAMTests(unittest.TestCase):
         self.assertAlmostEqual(x,original[first['id']]['center'][0]+first['radius'],places=5)
         self.assertAlmostEqual(y,original[first['id']]['center'][1]-3.175,places=5)
 
+    def test_stock_orientation_can_put_long_side_on_x(self):
+        plan = build_plan(SAMPLE, {'stock_orientation':'long_x'})
+        self.assertAlmostEqual(plan['stock']['part_x'],291.05,places=4)
+        self.assertAlmostEqual(plan['stock']['part_y'],240,places=4)
+        self.assertAlmostEqual(plan['stock']['x'],303.75,places=4)
+        self.assertAlmostEqual(plan['stock']['y'],252.7,places=4)
+
     def test_zero_stock_allowances_allow_outer_travel_beyond_stock_edges(self):
         plan = build_plan(SAMPLE, {'stock_extra_x':0,'stock_extra_y':0})
         self.assertAlmostEqual(plan['stock']['x'],240)
@@ -462,6 +469,7 @@ class CAMTests(unittest.TestCase):
         for values in ({'feed4':0},{'feed4':float('nan')},{'breakthrough':-1},
                        {'clearance':.5},{'tool5':1},{'rpm4':22.5}, {'material':'steel'},
                        {'contour_tools':'5'}, {'material':'wood','contour_tools':'4_and_5'},
+                       {'stock_orientation':'diagonal'},
                        {'extra_depth_enabled':'false'}, {'aluminum_passes':3.5},
                        {'aluminum_passes':51}, {'aluminum_passes4':3.5},
                        {'aluminum_passes5':51}):

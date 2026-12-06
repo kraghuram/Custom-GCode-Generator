@@ -10,7 +10,8 @@ from shapely.geometry import Polygon
 
 
 DEFAULTS = dict(
-    material='wood', contour_tools='auto', extra_depth_enabled=False,
+    material='wood', contour_tools='auto', stock_orientation='long_y',
+    extra_depth_enabled=False,
     aluminum_passes4=None, aluminum_passes5=None,
     thickness=None, stock_extra_x=12.7, stock_extra_y=12.7,
     breakthrough=0.20, clearance=15.0,
@@ -118,6 +119,10 @@ def config(values=None):
                 raise ValueError('Contour tools must be auto, 4, or 4_and_5')
             if v == '4_and_5' and c['material'] != 'aluminum':
                 raise ValueError('The 5 mm contour cutter is available only for aluminum')
+            continue
+        if k == 'stock_orientation':
+            if v not in ('long_y', 'long_x'):
+                raise ValueError('Stock orientation must be long_y or long_x')
             continue
         if k in ('pause_after_bores', 'extra_depth_enabled', 'lightening_enabled'):
             if not isinstance(v, bool):
@@ -373,7 +378,8 @@ def load_model(path, c):
     elif thickness_axis == 1:
         model = model.rotate((0, 0, 0), (1, 0, 0), 90)
     b = model.BoundingBox()
-    rotated = b.xlen > b.ylen + 1e-6
+    rotated = ((c['stock_orientation'] == 'long_y' and b.xlen > b.ylen + 1e-6) or
+               (c['stock_orientation'] == 'long_x' and b.ylen > b.xlen + 1e-6))
     if rotated:
         model = model.rotate((0, 0, 0), (0, 0, 1), 90)
     b = model.BoundingBox()
